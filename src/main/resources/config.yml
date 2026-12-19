@@ -1,0 +1,583 @@
+# EpicAI-Minds provider and memory configuration. Inference stays disabled until
+# inference.mode selects a provider. Configuration never downloads or probes a model.
+# Display only: model words, memory, logs and hearing/permission policy are unchanged.
+# Colors and labels for participant chat and private notices.
+# Changes take effect on plugin restart/reload. Colors accept Adventure names or #RRGGBB.
+chat:
+  prefix: '*'
+  prefix-color: aqua
+  resident-name-color: gold
+  resident-text-color: white
+  own-echo-color: gray
+  overheard-prefix: '[Overheard]'
+  overheard-color: dark_gray
+  notice-color: aqua
+  critical-prefix: ''
+  critical-color: yellow
+  critical-bold: true
+  # Bystanders see only resident speech bubbles. Older 'action bar' and 'chat' settings also use bubbles.
+  overheard-display: 'over-head only'
+  # Legacy caption settings retained for existing configuration files.
+  caption-characters: 120
+  caption-min-ticks: 60
+  caption-characters-per-second: 18
+
+dialogue:
+  # Explicit opt-in for talking with residents. Requires Villagers API 6, ready durable
+  # memory and a selected inference provider to generate replies.
+  # Addressed words appear in the listener's chat. A player with epicai.minds.talk can
+  # right-click the resident or use /reply <name> in range to open a private conversation.
+  # Until then game chat stays public. During the conversation, the player's replies go to the resident
+  # and other participants. Bystanders see only the resident's overhead speech.
+  # Prompt fitting preserves current input/identity, then newest whole turns,
+  # then newest memory entries. Omitted history stays retained. These prompt bounds do
+  # not change DB retention.
+  enabled: false
+  # Soft wording target only ('1 to 2 sentences'); never truncate replies or price/consent terms.
+  # The 1024-character hard reply ceiling and provider output-token limits stay unchanged.
+  # Integer sentences 1..6, minimum<=maximum; soft characters 40..1024.
+  reply-min-sentences: 1
+  reply-max-sentences: 2
+  reply-soft-characters: 240
+  # Players in conversation with a resident at once, across the server, integer 1..256.
+  # A player's part in a conversation ends on a goodbye (it gets its reply first), walking beyond
+  # max-distance-blocks, player quit, the resident being gone, plugin shutdown,
+  # idle-timeout-seconds, max-talk-minutes or the resident having to go (it says goodbye
+  # first); one opened by a right-click and never spoken in ends after
+  # sixty seconds. A resident's unaccepted greeting has a separate twenty-second
+  # reply window. Right-clicking another resident starts a fresh conversation with it.
+  # While a conversation is open Minds asks Villagers to keep the resident in place
+  # and face the player. Ordinary openings and endings are silent, except when the player
+  # walks out of range. A silent click rests that pair for ten minutes. A hold Villagers ends
+  # or will not renew ends the talk with the resident's goodbye. A resident still finishing
+  # a task it cannot put down is waited for, up to thirty seconds, before any model is asked.
+  max-sessions: 64
+  # How many players may talk with the same resident at once, integer 1..8; default 4.
+  # They share one conversation: the resident answers one line at a time, in the order the
+  # lines were said, turns to whoever it is answering, and each answer is made with what the
+  # others have just said in view. Each player's own memories with the resident reach a
+  # prompt only when that player is the one being answered, and each player's part is
+  # remembered as theirs. 1 gives a resident to one player at a time; a second is told it
+  # is talking with as many as it can listen to, and can still overhear.
+  max-players-per-resident: 4
+  # Seconds without a player message or a reply before a conversation ends and the
+  # resident is released, integer 30..3600; default 300. A reply being generated never
+  # counts as silence. This is a silence limit; max-talk-minutes below bounds a talk's
+  # whole length. Longer values keep a resident standing longer after a player has gone
+  # quiet nearby.
+  idle-timeout-seconds: 300
+  # Talk duration in minutes, integer 1..30; default 10. Twenty seconds before
+  # the limit, the resident takes its leave in its own
+  # words, fitted to why (work to get back to). EpicAI Villagers bounds a talk's hold by its
+  # own conversations.max-minutes as well, and ends one for the resident's night, a starving
+  # neighbour or the village's alarm, each with the resident's goodbye too. That goodbye is
+  # one model request no player's line asked for, charged like a turn and the first to go
+  # under spend pacing; when it cannot come in time, a short plain goodbye is said instead.
+  max-talk-minutes: 10
+  # Lines waiting for or being given an answer at once, integer 1..128 and <= max-sessions.
+  # At most one for each player; rejected turns do not get canned speech.
+  max-pending-turns: 16
+  # Whether a resident may also act for the player it is talking with: follow, wait, come
+  # over, walk somewhere, hand over or trade items, fight or guard. true or false; default
+  # true. It needs EpicAI Villagers and only ever asks: Villagers decides which kinds
+  # are allowed (its requests.enabled-kinds) and carries them out. A trade or a gift from
+  # the player happens only after that player agrees by right-clicking the resident
+  # (sneaking and right-clicking refuses). false means talk only.
+  actions-enabled: true
+  # Whether a resident may tell one player what it knows of another. true or false; default
+  # true. Be plain with your players about this: a resident may repeat what a player tells
+  # it. How much is each resident's own nature, decided by the plugin before any model sees
+  # a word: some never talk about other people, some pass on a little on the subjects they
+  # like, some pass on anything. Something a player asked a resident to keep secret reaches
+  # another player only through a resident that cannot keep a confidence, at most about
+  # three in ten of them. What a player told a resident is always remembered for that player.
+  # A resident may also ask to be paid: what its nature keeps back about a player who gave
+  # it a name, it may offer to tell for emeralds, which the asking player hands over by
+  # right-clicking it (this needs actions-enabled, and "take" among the kinds the Villagers
+  # plugin allows). A secret is sold only by a resident that cannot keep one anyway, at
+  # twice the price, so the three in ten stand. The price is not set here; see below.
+  # Whatever a resident keeps to itself, it may say that it knows a player who gave it a
+  # name: asked "do you know Garrick?" it answers that it does and that it does not talk of
+  # people, so who has been to a village is not a secret from anyone who asks by name.
+  # The same switch covers what talk does to a reputation: what a resident is told about
+  # somebody by name may change what it thinks of whoever goes by that name, who then finds
+  # the resident wary or warm and can answer for themselves. One player can turn residents
+  # against another this way, and residents pass such views on to each other. false means
+  # no resident ever tells one player anything another said, and talk shapes no such view.
+  gossip-enabled: true
+  # What a resident asks for what it tells only for pay is set in EpicAI-Core's config.yml,
+  # under economy.factors.minds; talk-scale-percent there scales every such price. No model
+  # sets this price. The plugin works it out for each resident at each turn from Core's
+  # numbers: at Core's defaults, one to five emeralds by its nature (how hard it bargains,
+  # and one more for a tight-fisted one), twice that when a secret is among what is sold,
+  # and half as much again for every eight emeralds the resident already carries, up to
+  # five times for a purse of sixty-four. So where players pay freely the price climbs by
+  # itself, and it falls back as a resident spends its coin. It also moves with what talk
+  # is worth against an emerald in Core's economy. When Core cannot give these numbers,
+  # nothing is told for pay until it can.
+  # Whether a resident is told what music can be heard where it stands, so that it may
+  # remark on it. true or false; default true. It matters only where the NavidromeCraft
+  # plugin is installed; without that plugin residents hear no music either way. On true a
+  # turn's context carries the resident's own taste in music (drawn once from its
+  # character, like the rest of its nature) and, for up to two pieces of music it can hear:
+  # the song's title, artist, kind and year, the line being sung, how loud it is there,
+  # how long music has played, how many speakers play it, and whether it is the music of
+  # the player it is talking with or of someone else. That goes to the provider with the
+  # rest of the context; no player's name does. Music a bystander could not hear is never
+  # told: music that is paused, and headphones too quiet to be overheard. false tells
+  # residents nothing of music.
+  music-enabled: true
+  # Finite distance in blocks, 2..16; default 6. The resident must also see the player
+  # for a conversation to open; sight is not needed after that. A conversation ends when
+  # the two are farther apart than this, but a reply already being written is waited for
+  # and still reaches the player within hearing-radius-blocks, since its request is paid
+  # for either way. Same world and a loaded live body are checked before every reply.
+  max-distance-blocks: 6.0
+  # Explicit participants receive dialogue chat. Other permitted players within this
+  # distance see the resident's reply over its head. Permission and distance are
+  # checked at publication and when later pages of a reply are shown.
+  # A resident does not repeat in front of others what the speaker once told it in
+  # confidence, unless it is one that cannot keep a secret. Finite 0..64; default 12.
+  # 0 means nobody overhears. While a reply shows over a resident, players who may not see
+  # it see no name label over that resident (a limit of the label; see the README).
+  overhear-radius-blocks: 12.0
+  # Residents remember notable sounds (footsteps, doors, chests, breaking blocks, hits,
+  # deaths, shots, explosions, fuses, lightning, music) for 60 seconds so a reply can
+  # mention them. While dialogue is enabled, Minds keeps Core listening, every 2 seconds,
+  # for actors within this many blocks of an online player. Finite 4..64; default 24.
+  hearing-radius-blocks: 24.0
+  # Most actors listened to at once across all players, integer 1..256; default 32.
+  # Nearer players' actors come first; others hear nothing until a slot frees.
+  max-hearing-actors: 32
+  # Whether a resident may speak first to a player: one who comes up to it and looks at it
+  # without a word (within talking distance, two seconds running), one who has just struck
+  # it or placed and broken blocks beside it (needs ingestion.enabled), or one near it at
+  # night or with hostile mobs about (within eight blocks). true or false; default false. Each first word is one model request no player's line asked for, charged like a
+  # turn to that player, the resident and the server, and refused by the same caps. A
+  # resident greets a stranger as a stranger and a player it knows as one it knows. The
+  # line appears over the resident for eligible nearby listeners. Right-click the resident
+  # within twenty seconds to accept. The invitation renews its facing hold through that reply
+  # window. Letting it expire carries no penalty and stores no unanswered greeting. None for a
+  # resident asleep, in bed, away, fleeing, fighting, held by somebody, sheltering or
+  # travelling, or already talking; one per resident per player in ten minutes; one at a
+  # time. Each one asked logs: First word: outcome=<spoken|refused> code=<code>; one a bound
+  # stopped logs First word: outcome=skipped code=<reason>, at most once a minute for a player,
+  # a resident and a reason; enabling logs "First words: on" with the bounds, or "off". A player
+  # is looking at a resident when it stands within max-distance-blocks and within 15 degrees of
+  # the middle of the player's view, in line of sight.
+  speaks-first: false
+  # The most first words on the whole server in any sixty minutes. Integer 1..240; default
+  # 30. With the default model that is at most about a cent an hour.
+  speaks-first-per-hour: 30
+  # Whether a player's right-click into a talk warms the model's prompt cache before their
+  # first line. true or false; default false. Works with inference.mode: local-chat (a
+  # llama.cpp slot keeps the prompt it read) or with claude and
+  # inference.claude.prompt-caching: true; otherwise the start line says "Cache prewarm: off"
+  # and why. It sends the request the first turn will send (the resident's role text, reply
+  # format and setting, with no memory and nothing of the player) to the player-turn model, asking
+  # for one output token, so the first reply reads the cache instead of writing it and comes
+  # sooner. Nothing of it is shown or remembered. Costs about what the first line's cache write
+  # would have cost (about 0.02 USD on Claude Sonnet 5.5), wasted when the player opens a talk and
+  # never speaks within five minutes, and nothing more when they do. Charged like a turn to that
+  # player, the resident and the server, and the first request dropped under spend pacing.
+  # Once for each talk a player opens, only before they have spoken, one at a time on the server.
+  # Logs Cache prewarm: outcome=<sent|skipped> code=<reason>; its cost is on the
+  # "Model request: intent=DIALOGUE_PREWARM" line.
+  prewarm-cache: false
+  # The most pre-warms on the whole server in any sixty minutes. Integer 1..600; default 60.
+  prewarm-per-hour: 60
+  # Whether a resident and a player may agree to meet again: at one of the places the
+  # resident could walk to that turn and in the morning, at noon or in the afternoon, never at
+  # dusk or by night. true or false; default false. Needs actions-enabled. The memory request
+  # already made at the end of a talk reports the meeting; code keeps it only when that place
+  # was offered and the talk said both the place and the time, and stores it as one memory in
+  # its own words. It stays open for a game day and the hour after (21 minutes), shown to the
+  # resident in that player's talks and to nobody else; a resident has at most three open with
+  # different players. No model request of its own is made. A kept one adds meeting=1 to
+  # its "Conversation memory:" line. At the meeting's time the resident is asked, through
+  # EpicAI Villagers, to walk to the place, while the player is online; Villagers may refuse,
+  # and each try logs "Appointment: outcome=<asked|refused> code=<code> ...". A restart
+  # forgets the walk, not the meeting.
+  appointments: false
+
+# Residents talking with each other. EpicAI Villagers decides when two residents stop
+# together (its encounters); this plugin then writes what some of them say, shows it
+# to players within hearing, and has each resident remember the talk and form a view of the
+# other. When one resident has come to buy from another, Villagers has
+# already decided the bargain by its own rule; the talk only tells how it went, struck or
+# refused, and is one of these talks like any other. What a resident tells another follows the same nature that decides what it tells a
+# player, so a secret told to a resident that keeps confidences goes no further, and one told
+# to a resident that cannot keep them may travel. Nobody asks for these talks, so each is one
+# model request that spends credit unasked, about a tenth of a cent on the default model.
+# It needs dialogue.enabled and happens only while a player holding epicai.minds.talk is
+# within dialogue.hearing-radius-blocks of one of the two; only such players see the lines.
+village-talk:
+  # Explicit opt-in. true or false; default false. Older Villagers versions offer no
+  # encounters, and residents then simply do not talk with each other.
+  enabled: false
+  # Most talks started in any sixty minutes on the whole server, integer 1..240; default 20.
+  # With the default model that is at most about two cents an hour.
+  max-per-hour: 20
+  # Minutes before the same two residents talk again, integer 1..1440; default 30.
+  pair-rest-minutes: 30
+
+# Core event memories. When enabled, residents remember a few things Core's durable
+# event journal (API 2.48) records about their body: a player attacking them, fleeing
+# a threat, a guard driving one off or falling back, escaping fire, drowning or harm,
+# being woken by damage, and items they gave or got in an exchange Core settled.
+# Lines are fixed first-person facts, not model output. Storing one asks no model and
+# sends nothing to the provider; a stored line reaches a model only as part of a later
+# conversation's prompt, like any other memory. A line about a player is stored with
+# that player and without a name: the resident knows the one who did it when they
+# talk, and tells others of it by the name that player gave it, or as a stranger's
+# doing, as far as its gossip allows (dialogue.gossip-enabled: false keeps it from
+# other players altogether).
+# Each event goes to the Villagers character that owned the actor slot when it happened;
+# a replacement never receives its predecessor's events. Repeats within a 10 or 30
+# minute window are remembered once. A saved cursor (table epicai_minds_ingestion_cursors)
+# advances only after the memories commit. Events that leave Core's journal while this
+# is off or failing (Core keeps 72 hours by default) are missed and logged once.
+# A batch that stores a memory logs one line with counts and no memory text:
+# Event memories: stored=<n> about_players=<n> known=<n> refused=<n> cursor=<id>
+# The same switch lets a resident hear, as village talk, of building in its own village
+# that nobody witnessed: when a player talks with it, EpicAI-Core's
+# block log (needs CoreProtect) is read for 32 blocks around its village's centre since
+# the resident came to live there, at most once a village every ten minutes, and each
+# player who placed or broke four or more blocks becomes one such unnamed line, "folk
+# here say". No model is asked. Each read logs one line with counts only:
+# Village building: outcome=<read|refused|failed|lost> code=<code> players=<n> stored=<n>
+# And what a village lives through together, as Villagers publishes it: a neighbour's death
+# and how, who came in a dead resident's place, and an alarm raised and ended, remembered by
+# each resident of that village who lived there then, in fixed words, with no player name
+# and no model; and a neighbour going hungry and eating again, remembered by the others. Each logs: Village event memories: kind=<kind> witnesses=<n> village=<key>
+ingestion:
+  # Explicit opt-in. Requires Villagers API 6 context and ready durable memory.
+  enabled: false
+  # Server ticks between journal reads, integer 20..1200; default 40 (two seconds).
+  poll-interval-ticks: 40
+  # Journal events read per poll, integer 1..1024; default 256. Reading is in memory.
+  max-events-per-poll: 256
+  # Memory writes admitted per poll, integer 1..64; default 8. The rest wait for the
+  # next poll. An exchange's two lines stay together, so a poll can go one over a limit
+  # of 1. They also count against memory.max-pending-operations.
+  max-memories-per-poll: 8
+
+# Every resident has a stable nature drawn from its own identity: where it stands on twelve
+# traits (how freely it shares, how much it likes company, its courage, diligence, curiosity,
+# trust, candour, humour, patience, discretion, taste for gossip and how hard it bargains),
+# its temper and two subjects it likes to talk about. Its speech always follows that nature.
+personas:
+  # Whether that nature also changes what the resident does in EpicAI Villagers: true or
+  # false; default false. When true, each resident's generosity, sociability and shrewdness
+  # are given to Villagers once (it needs EpicAI Villagers), which
+  # stores them and applies them itself: what a resident shares with a neighbour, what it
+  # keeps back from a player's request, how long it stops to greet, and what it asks in a
+  # trade with a player or a neighbour. A resident given the first two before shrewdness
+  # existed is given that one at the next pass, with the others as Villagers holds them.
+  # No model is called and nothing runs for each trade.
+  sync-dispositions: false
+  # Whether each resident's friends and pastimes are also given to EpicAI Villagers (API 3.3),
+  # which uses them in its own free-time policy: a visit to a friend, a pastime where the
+  # village has the place for it. true or false; default false. A resident's friends are up to
+  # three residents it has come to regard as a friend or liked in talk with them; its pastimes,
+  # one or two of fishing, gardening, walking out, sitting by water and visiting neighbours,
+  # come from its nature. Worked out in code from what it remembers: no model is called. Eight
+  # residents are looked at every five minutes, round the roster in turn, and one is handed over
+  # only when what it holds has changed. Each hand-over logs "Resident relations set:", and a
+  # pass that wrote anything logs "Resident relations: written=<n> ...".
+  sync-relations: false
+  # Whether a model also writes each character a short sheet, once: how it talks, what it
+  # likes and dislikes, a fear, a wish, what it makes of its work and neighbours, and a
+  # line of its past. true or false; default true. The sheet is written the first time a
+  # player talks with the character, in the background (that first talk goes ahead without
+  # it), kept in the database under the character and used in every later prompt, so the
+  # character stays the same person. It costs one model request for each character, charged
+  # to that actor's and the server's caps, at most twelve a minute. false leaves characters
+  # with their traits alone and spends nothing; sheets already written are kept, not used.
+  write-sheets: true
+
+# The villages themselves. A village has a name once a model has written one for it; EpicAI
+# Villagers keeps the name, and every resident of the village then knows what its village is
+# called and, where Villagers knows of one, which way the nearest other village lies.
+villages:
+  # Whether a model names a village that has no name: true or false; default true. The name
+  # is asked for the first time a player who may talk with residents talks with one of the
+  # village's people, in the background (that talk goes ahead without it), from plain facts
+  # Villagers holds of the village: its kind of country, how high it stands, how many live
+  # there and by what trades, and what it has. No player and no resident is named in the
+  # request. Code decides whether the answer is kept: letters only, at most three words and
+  # 32 characters, and unlike every other village's name. It needs EpicAI Villagers and
+  # costs one model request for each village, charged to that resident's and the server's
+  # caps, one village at a time and one request a minute at most; a village that could not
+  # be named is tried again after ten minutes. false names nothing and spends nothing; names
+  # already given stay with Villagers and residents still know them.
+  write-names: true
+
+# Spend and rate caps on everything sent to a model, so one player, or one actor stuck in a
+# loop, cannot use up the month. A request is sent only while its worst-case cost still fits
+# under the daily and the monthly cap of the player it is made for, of the actor it concerns
+# and of the whole server, and each of those has requests left this minute. A refused turn
+# tells the player which limit it met; /minds usage (permission epicai.minds.admin) shows
+# spend against every cap and the five highest-spending players and actors.
+# Money is counted from the token usage each reply reports, priced with inference.claude.pricing.
+# A request sent without a readable reply (a timeout, a cancelled turn) is charged its full
+# reserved worst case. Days and months are UTC. Totals are saved in the database
+# Before dispatch, that allowance counts every UTF-8 byte of the complete encoded
+# request plus framing margin at the highest input/cache rate and the output ceiling.
+# It assumes no cache hit; measured usage settles exactly, unknown usage keeps the hold.
+# (table epicai_minds_spend_totals), so a restart keeps them. These caps are this plugin's own
+# count: also set a spend limit on the API key's Console workspace as the provider-side stop.
+# The local-chat provider costs nothing, so only the per-minute limits apply to it.
+budget:
+  # Whether each request that reached the provider logs one line: intent, outcome,
+  # milliseconds, tokens and cost. No prompt or reply text is logged. true or false; default true.
+  log-usage: true
+  # Each scope: monthly-usd and daily-usd from 0.01 to 100000, daily no more than monthly,
+  # and requests-per-minute from 1 to 6000, counted over any sixty seconds (a sliding window,
+  # not the clock minute). One line said to a resident makes one request, its
+  # reply; a conversation makes one more when it ends, or with every twelfth line of a long
+  # one, to have it remembered; and each character's sheet is one request, once.
+  server:
+    # Everything this plugin sends. Default 200 a month, the monthly API credit this was built for.
+    monthly-usd: 200.0
+    # Default 15: a runaway day costs at most that much of the month.
+    daily-usd: 15.0
+    requests-per-minute: 60
+  player:
+    # One player, across every resident they talk to. Defaults 25 a month and 3 a day.
+    monthly-usd: 25.0
+    daily-usd: 3.0
+    # Default 12, six turns a minute.
+    requests-per-minute: 12
+  actor:
+    # One resident, whoever talks to it. Defaults 15 a month and 2 a day.
+    monthly-usd: 15.0
+    daily-usd: 2.0
+    requests-per-minute: 12
+  # Spend paced to the month, ahead of the caps above, which stay as the backstop (roadmap
+  # item 25). Each UTC day's allowance is what is left of monthly-usd (less evaluation-usd and
+  # the reserve still held) divided by the days left, today included, so a quiet day makes the
+  # later days richer. As the day's spend runs ahead of the hours gone (its pace), usage steps
+  # down in this order, each change logged as "Spend pacing: step=<n> pace=<x> ...":
+  #   1 at unasked-pace: no request no player's line asked for (residents' talk among
+  #     themselves, first words, village names, character sheets);
+  #   2 at memory-pace: a conversation is remembered only at its end, and not at all when it
+  #     had fewer than three lines;
+  #   3 at length-pace: a smaller prompt (six memories, two pieces of hearsay, three earlier
+  #     turns), since the prompt is most of a turn's cost;
+  #   4 at rate-pace: each player's rate is half its per-minute cap ("talking too fast");
+  #   5 once the day's allowance is spent: a player is told the resident is tired of
+  #     talking for now.
+  # The allowance is shared equally among the players active in the last active-minutes, so
+  # one past their share is slowed first (step 4) and one past twice it is refused, while the
+  # others go on. /minds usage shows the budget left, the allowance, the pace, the step and the
+  # projected month end. Offline evaluations bill the same account but never reach this
+  # ledger: set evaluation-usd aside for them.
+  pacing:
+    # true or false; default false. Off, only the caps above apply.
+    enabled: false
+    # The month's budget in USD, 0.01..100000; default 200, the monthly API credit.
+    monthly-usd: 200.0
+    # USD set aside each month for offline evaluations, 0 up to below monthly-usd; default 0.
+    evaluation-usd: 0.0
+    # Percent of the budget held back for the month's last days, 0..50; default 10.
+    reserve-percent: 10
+    # Over how many last days the reserve is released evenly, 1..10; default 3.
+    reserve-days: 3
+    # Minutes after a player's last line that they count as active, 1..240; default 15.
+    active-minutes: 15
+    # The pace at which steps 1 to 4 begin, rising, each above 1 (1.2 is a fifth ahead).
+    unasked-pace: 1.2
+    memory-pace: 1.4
+    length-pace: 1.6
+    rate-pace: 1.8
+
+inference:
+  # disabled (default), claude or local-chat; exactly one provider, never a fallback
+  # between them. Only the selected provider's section below is read, and selecting
+  # one creates no request on startup.
+  # claude sends what each permitted player says to a resident, and the resident's context,
+  # to Anthropic's hosted API and spends API credit; see inference.claude below. A player's
+  # account name and UUID are not sent: a resident knows a player only by a name that
+  # player tells it, and that name, true or not, is sent like anything else they say.
+  # local-chat uses only the configured loopback endpoint.
+  mode: disabled
+  # Total admitted generation requests across actors, integer 1..128.
+  # At most one request per actor; the provider below has its own smaller queue.
+  max-pending-requests: 32
+  # Used only by mode: claude. Requests go to https://api.anthropic.com/v1/messages; the
+  # host is fixed.
+  claude:
+    # Optional operator-selected UUID for a single-request test. Empty keeps ordinary limits.
+    # When set, ALL intents share one irreversible SQL reservation BEFORE provider dispatch.
+    # Reusing it after restart/failure/world reset does not refill it. No automatic expiry.
+    # Operator clear: after the smoke bot is barred and gone, restore empty and restart cleanly.
+    # Selecting that old UUID again stays exhausted. Never use a new UUID as an uncertain retry.
+    smoke-run-id: ""
+    # Verify the model ID and configured pricing against your provider before use.
+    model: "claude-haiku-5-5"
+    # Optional model for player turns. Empty uses the model above. When set,
+    # a reply to a line a player said is written by this model, and everything no player's line
+    # asks for directly (a resident's first word and unasked goodbye, conversation memory,
+    # character sheets, talk between residents, village names) stays with "model". It uses the
+    # same key, effort, thinking, caching and limits. It must be a model this build knows the
+    # price of (claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5): "pricing" below belongs
+    # to "model" and is never applied to it. Each request is reserved and charged at the prices
+    # of the model it is sent to. In a paid comparison on 2026-11-22 a Sonnet 5.5 turn cost
+    # about a cent, twenty times a Haiku 5.5 turn. Example: player-turn-model: "claude-sonnet-5-5"
+    player-turn-model: ""
+    # The most tokens the player-turn model may write for one reply, thinking included: integer,
+    # default 4096. It is separate from dialogue-max-tokens because a stronger model thinks more:
+    # on 2026-11-22 Sonnet 5.5 spent all 2048 on one trade decision and its reply was cut off.
+    # A player's turn is reserved at this ceiling's worst case. Read only when player-turn-model is set.
+    player-turn-max-tokens: 4096
+    # File holding only a Claude API key (sk-ant-...), readable by the Paper process; default
+    # empty. Relative paths start at the server directory, for example
+    # "plugins/EpicAI-Minds/claude-api-key". Surrounding whitespace is ignored and the file
+    # may be up to 8 KiB. When set, api-key-environment is ignored. A missing or unreadable file
+    # stops the plugin at startup. Any player holding epicai.minds.talk can spend from
+    # this key, so give it a Console workspace with a spend limit.
+    api-key-file: ""
+    # Name of an environment variable holding the key, used only when api-key-file is
+    # empty. Must exist in the Paper service environment or the plugin refuses to start.
+    api-key-environment: "ANTHROPIC_API_KEY"
+    # Thinking depth and token spend: low (default), medium, high, xhigh or max. Short chat
+    # rarely gains from more; raise it only if replies drift out of character.
+    effort: low
+    # Whether the model may think before it replies: adaptive (default) or disabled.
+    # adaptive lets the model decide and works on every model. disabled is the fastest and
+    # cheapest; Claude Haiku 5.5 accepts it at effort low, medium or high, while Opus 5.5
+    # and Sonnet 5.5 refuse it, and every turn then fails with model_http_error.
+    thinking: adaptive
+    # Decline handling, true or false; default false. On true, a request Claude's safety
+    # checks refuse is rerun on a model Anthropic picks, in the same call, using a beta API
+    # feature that Opus 5.5 and Sonnet 5.5 have and Haiku 5.5 does not. On false, or on
+    # Haiku, a refused turn tells the player the resident has no answer.
+    refusal-fallback: false
+    # Claude's prompt cache for dialogue, true or false; default false. On true, a player
+    # dialogue request marks the end of its role text, of its setting (the resident's day,
+    # what it knows of its village and what it wants: read from the resident alone, the same
+    # for every player of the talk, and sent once ahead of the talk instead of in each turn)
+    # and of the talk so far, so the next line of the same talk reads them from the cache at
+    # a tenth of the input price instead of paying for them again. Writing the cache costs
+    # 1.25 times the input price, so a talk's first line costs about a seventh more. Measured
+    # in a sample conversation with Claude Haiku 5.5: each later line about
+    # 0.00037 USD against 0.00092 uncached, and an eight-line talk about half the cost. While
+    # the resident walks, its village's paces change every turn and each later line costs
+    # about a tenth more than with the setting left in the turn. The cache lasts five minutes
+    # from its last read. The spend caps charge the real cache prices from
+    # inference.claude.pricing. Other requests mark nothing.
+    prompt-caching: false
+    # HTTP requests running at once, integer 1..32; default 4. Higher replies sooner under
+    # load but reaches account rate limits sooner. An API rate limit gives a canned wait line.
+    max-concurrent-requests: 4
+    # Waiting requests, excluding the running ones. Integer 0..64; default 8. Dialogue goes
+    # first; after three dialogues a waiting summary runs. Overflow fails with no retry.
+    queue-capacity: 8
+    # max_tokens per request, integer 1..4096; defaults 2048 and 1024. Claude's thinking
+    # counts against these, so a low value cuts replies off and logs
+    # model_output_truncated. They limit spend per request, not reply length.
+    dialogue-max-tokens: 2048
+    summary-max-tokens: 1024
+    # Total seconds from admission to complete response, including queue wait.
+    # Integer 1..300; default 30. A player is waiting, so keep this short.
+    timeout-seconds: 30
+    # Maximum queue wait, integer 1..60 seconds, no more than timeout-seconds; default 10.
+    queue-timeout-seconds: 10
+    # TCP/TLS connection deadline, integer 1..30 seconds, no more than timeout-seconds.
+    connect-timeout-seconds: 5
+    # Complete response byte limit, integer 1024..1048576; default 64 KiB.
+    # Oversize, invalid or truncated replies fail with no retry.
+    max-response-bytes: 65536
+    # Token prices in US dollars per million tokens, which the budget caps above multiply
+    # usage by. Leave this section out for claude-haiku-5-5, claude-sonnet-5-5 and
+    # claude-opus-5-5: their prices are built in (checked 2026-11-09). Any other model needs
+    # all four keys or the plugin refuses to start, because a wrong price makes every cap
+    # wrong by the same factor. Each 0..1000. Example, Claude Haiku 5.5:
+    # pricing:
+    #   input-usd-per-mtok: 0.10
+    #   output-usd-per-mtok: 0.50
+    #   cache-write-usd-per-mtok: 0.125
+    #   cache-read-usd-per-mtok: 0.01
+  # Used only by mode: local-chat.
+  local:
+    # The llama.cpp chat-completions endpoint. HTTP literal loopback (127.0.0.1 or
+    # [::1]), explicit port, exact path below; no query, fragment, userinfo,
+    # redirects, proxy, DNS hostname or hosted fallback. Adjust the example port.
+    endpoint: "http://127.0.0.1:8080/v1/chat/completions"
+    # Required when enabled. Set this to the model alias returned by the server.
+    model: ""
+    # File holding only the server's API key, readable by the Paper process; default
+    # empty. Relative paths start at the server directory. When set,
+    # api-key-environment is ignored; a missing or unreadable file stops the plugin.
+    api-key-file: ""
+    # Name of an environment variable holding the server's API key, used only when
+    # api-key-file is empty. Must exist in the Paper service environment.
+    api-key-environment: "EPIC_AI_MINDS_LLM_API_KEY"
+    # HTTP requests running at once, integer 1..32; default 1. Set it to the server's
+    # slot count (llama-server -np) and no higher: each
+    # slot answers one request and keeps its own prompt cache, so several residents'
+    # talks stay warm at once.
+    max-concurrent-requests: 1
+    # Waiting requests, excluding the running ones. Integer 0..64. Dialogue takes
+    # priority; after three dialogues a waiting summary runs. Active work is never
+    # preempted. Overflow fails immediately without retries.
+    queue-capacity: 8
+    # Generated token ceilings (including any model reasoning), integer 1..4096;
+    # defaults 1024 and 128. Each request also asks for its own size and gets the
+    # smaller: a player's turn 256, a resident's character sheet 1024, a remembered
+    # talk 512, a talk between residents 1024. dialogue-max-tokens is the ceiling for
+    # all but memory summaries, so below 1024 sheets and remembered talks are cut off
+    # (model_invalid_response). Thinking is explicitly off.
+    dialogue-max-tokens: 1024
+    summary-max-tokens: 128
+    # Total seconds from admission to complete response, including local queue.
+    # Integer 1..300; default 60. Cold-start time counts and can exceed this budget.
+    timeout-seconds: 60
+    # Maximum local queue wait, integer 1..60 seconds, no more than total timeout.
+    queue-timeout-seconds: 10
+    # TCP connection deadline, integer 1..30 seconds, no more than total timeout.
+    connect-timeout-seconds: 5
+    # Complete response envelope byte limit, integer 1024..1048576; default 64 KiB.
+    # Includes separate reasoning/metadata. Oversize/invalid/truncated replies fail.
+    max-response-bytes: 65536
+
+# Configure a dedicated PostgreSQL database and role before enabling the plugin.
+# Minds creates its tables but does not create the database or import legacy data.
+# One pooled connection; acquisition/connect 10s, socket read 15s, statement 10s,
+# lock wait 5s. Initialization and all SQL run outside Paper's main thread.
+database:
+  # One host, optional port (1..65535) and database name. Query properties are
+  # rejected so JDBC URLs cannot override credentials or blocking deadlines.
+  # Example: jdbc:postgresql://localhost:5432/residents. Required before startup.
+  jdbc-url: ""
+  username: ""
+  password: ""
+
+# Summaries are durable by the character UUID resolved from Villagers API 6; Core
+# actor IDs record only physical association/provenance. Names, gender, professions
+# and schedules are read from Villagers and have no EpicAI-Minds override/store.
+# Rebinding or shutdown never deletes memory.
+memory:
+  # Maximum active actor bindings, not a limit on stored characters.
+  # New bindings are rejected at capacity. Integer range: 1..10000.
+  max-actors: 1000
+  # Retained summaries of a kind for each one a character's memories are of. The kinds are
+  # what was said to the character, what a player did to it, and what its own body lived
+  # through, each bounded apart, so that a day of village life cannot push out what a
+  # player told it. What was said and what was done are bounded for each player, resident
+  # or name they are of: one person's talk never pushes out another's, and the oldest of
+  # that same person makes room. The newest name a player gave and the newest thing the
+  # character thinks of them are kept beside that bound. A character keeps memories of at
+  # most 64 people of a kind, so at most 64 times this many rows; past that the one it has
+  # not heard of for longest is forgotten whole. What its body lived through is bounded
+  # once for the character. A turn reads all that is kept of the player being answered.
+  # Integer range: 1..128; default 32. The legacy key name remains for config compatibility.
+  # Source hashes survive pruning/restart to prevent duplicate re-ingestion;
+  # receipt count grows with accepted sources. A conversation leaves at most three
+  # memories, written by the model when it ends, each naming the player it was with;
+  # operator transcripts are stored separately under the plugin data directory in conversations/.
+  entries-per-actor: 32
+  # Maximum admitted SQL operations (running plus queued), integer 1..1024.
+  # One worker executes them; overflow fails immediately, never on the caller.
+  max-pending-operations: 128

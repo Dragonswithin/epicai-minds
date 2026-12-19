@@ -1,0 +1,32 @@
+# EpicAI-Minds' character memory and opt-in dialogue with residents; Core owns actor execution.
+name: EpicAI-Minds
+version: ${version}
+main: ai.epic.minds.ActorMindPlugin
+api-version: "26.3"
+description: Character memory and optional grounded player dialogue for EpicAI residents.
+authors: [EpicAI-Minds]
+depend: [EpicAI-Core]
+softdepend: [EpicAI-Villagers, NavidromeCraft]
+# Right-click and named reply open the same private dialogue. Operator subcommands check epicai.minds.admin.
+commands:
+  reply:
+    description: Start a private conversation with a nearby resident by name.
+    usage: /reply <resident name>
+  minds:
+    description: Operator tools for resident conversations (spend, a resident's drawn nature, residents who have never met you, a village's name).
+    usage: /minds reply <resident name>, /minds usage [player], /minds nature, /minds natures [blocks], /minds strangers [blocks] or /minds village [name <new name> | rename]
+permissions:
+  # What a holder says in chat to a resident is sent to the configured AI provider and spends
+  # from its budget, so only operators hold this until it is granted. It also decides who is
+  # shown a conversation that happens near them.
+  epicai.minds.talk:
+    description: Talk with residents and hear others do so; what you say to one is sent to the configured AI provider.
+    default: op
+  epicai.minds.admin:
+    description: View model spend with /minds usage, a faced resident's nature with /minds nature, the natures of the residents near you with /minds natures [blocks] and the residents near you who have never met you with /minds strangers [blocks] (48 blocks unless given, up to 160), and name a village with /minds village.
+    default: op
+# Existing JDBC dependencies are loaded by Paper; the plugin jar stays API-only
+# with respect to Core and does not bundle a second copy of these libraries.
+libraries:
+  - com.zaxxer:HikariCP:5.1.0
+  - org.postgresql:postgresql:42.7.4
