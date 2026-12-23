@@ -14,6 +14,7 @@ import ai.epic.minds.llm.JdkChatTransport;
 import ai.epic.minds.llm.LanguageModel;
 import ai.epic.minds.llm.LanguageModelRequest;
 import ai.epic.minds.llm.ModelPricing;
+import ai.epic.minds.memory.CharacterMemorySummary;
 import ai.epic.minds.memory.DurableActorMemory;
 import ai.epic.minds.memory.JdbcWorldReset;
 import ai.epic.minds.runtime.ActorMindService;
@@ -41,6 +42,7 @@ import ai.epic.minds.runtime.ingest.PrivateDealReplay;
 import ai.epic.minds.runtime.ingest.CoreEventIngestion;
 import ai.epic.minds.runtime.ingest.CoreEventMemoryPolicy;
 import ai.epic.minds.runtime.villagers.AttributedResident;
+import ai.epic.minds.runtime.villagers.RosterResident;
 import ai.epic.minds.runtime.ingest.EventIngestionSettings;
 import ai.epic.minds.runtime.ingest.VillageBuildingTalk;
 import ai.epic.minds.runtime.ingest.VillageReplayPort;
@@ -51,6 +53,8 @@ import ai.epic.minds.runtime.villagers.VillagersServiceRegistration;
 import ai.epic.minds.runtime.village.VillageTalkSettings;
 import ai.epic.minds.runtime.villagers.VillagerContextReader;
 import ai.epic.minds.runtime.villagers.VillagerMindContext;
+import ai.epic.minds.tools.MindsTools;
+import ai.epic.minds.tools.ToolSocket;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -58,6 +62,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
@@ -79,8 +84,12 @@ import org.bukkit.scheduler.BukkitTask;
  * Paper's main thread. Startup creates no actor and never initializes {@code legacy/}
  * repositories. {@link DialogueInstallation} composes and owns the conversation with a player, the
  * talk between residents, the operator's command and their recurring tasks; this class hands it
- * the settings, the opened storage, the hearing log and the two reads of a Villagers resident,
- * and closes it first on disable.
+ * the settings, the opened storage, the hearing log and the two reads of a Villagers resident.
+ * Unless {@code ai-tools.access} is off, as it is by default, enable ends by opening the private
+ * socket through which an AI assistant on this computer may read the plugin's state and, with full
+ * access, also read what was said in remembered talks and name a village ({@link MindsTools#serve});
+ * until the service is registered it says only that the plugin is starting. The plugin runs on without
+ * a socket that cannot be opened.
  * When {@code ingestion.enabled} is set and Villagers context is registered, {@link CoreEventIngestion}
  * turns Core's durable event journal into character memories on a repeating server-thread poll;
  * where a memory says where a thing was, this class words the spot from the witness's own village
@@ -112,7 +121,8 @@ import org.bukkit.scheduler.BukkitTask;
  * Failed preparation closes the provider or its not-yet-transferred transport and initiates
  * asynchronous memory cleanup before propagating the original failure.
  *
- * <p>Paper owns lifecycle calls on its server thread. Disable closes the dialogue installation
+ * <p>Paper owns lifecycle calls on its server thread. Disable closes the AI tools' socket first, so
+ * that no question reads an owner that is closing, then the dialogue installation
  * (its tasks, then its sessions, releasing their holds), cancels this class's own recurring
  * tasks, unregisters the consumer service and stops admission without waiting for JDBC.
  * Cleanup attempts every owner even if one close fails, then logs a bounded failure type.
@@ -145,6 +155,9 @@ public final class ActorMindPlugin extends JavaPlugin {
     private BukkitTask natureSyncs;
     /** Opened on the startup worker and read on the server thread once the service is ready. */
     private volatile ActorMemoryDatabase.Storage storage;
+    /** What the AI tools answer from while the service is registered; null before and after, read by their threads. */
+    private volatile MindsTools.Live answering;
+    private ToolSocket tools;
 
     @Override
     public void onEnable() {
@@ -199,6 +212,8 @@ public final class ActorMindPlugin extends JavaPlugin {
                                 this::captureResident, entityId -> readVillagers(reader -> reader.captureEntity(entityId)),
                                 this::heardInTheVillage);
                         installIngestion(service, core, events);
+                        answering = conversations.replies().flatMap(replies -> conversations.villageRenaming().map(villages ->
+                                new MindsTools.Live(service, replies, this::rememberedBy, this::roster, villages))).orElse(null);
                         getLogger().info("EpicAI-Minds ready: durable PostgreSQL character memory; inference "
                                 + inference.provider().map(provider -> provider.label() + " configured; no startup request.")
                                         .orElse("disabled."));
@@ -212,6 +227,11 @@ public final class ActorMindPlugin extends JavaPlugin {
                 getLogger().warning("EpicAI-Minds startup did not activate (" + describe(failure) + ").");
                 return null;
             });
+            if (isEnabled()) {
+                tools = MindsTools.serve(getConfig(), access -> MindsTools.catalog(access, getPluginMeta().getVersion(),
+                                getServer(), dialogue, inference, () -> Optional.ofNullable(answering), Clock.systemUTC()),
+                        getDataFolder().toPath(), task -> getServer().getScheduler().runTask(this, task), getLogger()).orElse(null);
+            }
         } catch (IllegalArgumentException invalid) {
             // Settings validation writes these messages itself: they name a key and carry no secret.
             getLogger().severe("EpicAI-Minds configuration is invalid: " + invalid.getMessage());
@@ -221,6 +241,16 @@ public final class ActorMindPlugin extends JavaPlugin {
                     + failure.getClass().getSimpleName() + ").");
             getServer().getPluginManager().disablePlugin(this);
         }
+    }
+
+    /**
+     * Has the storage worker count what one character remembers and read a page of it. Any thread.
+     *
+     * @param talkText whether the text of what was said in a talk, which can hold a player's words, is read too
+     */
+    CompletableFuture<CharacterMemorySummary> rememberedBy(UUID characterId, boolean talkText, int limit, int offset) {
+        ActorMemoryDatabase.Storage opened = storage;
+        return opened.memory().runOnStorage(() -> opened.summaries().read(characterId, talkText, limit, offset));
     }
 
     /**
@@ -570,9 +600,13 @@ public final class ActorMindPlugin extends JavaPlugin {
         return readVillagers(reader -> reader.capture(actorId));
     }
 
+    /** Every resident Villagers has recorded, for the AI tools. Server thread. */
+    private ApiResult<List<RosterResident>> roster() {
+        return readVillagers(reader -> reader.roster());
+    }
+
     /** Retained reader availability is rechecked by the reader before any provider call. */
-    private ApiResult<VillagerMindContext> readVillagers(
-            Function<VillagerContextReader, ApiResult<VillagerMindContext>> capture) {
+    private <T> ApiResult<T> readVillagers(Function<VillagerContextReader, ApiResult<T>> capture) {
         try {
             if (getServer().getPluginManager().isPluginEnabled("EpicAI-Villagers")) {
                 VillagerContextReader reader = getServer().getServicesManager().load(VillagerContextReader.class);
@@ -595,11 +629,13 @@ public final class ActorMindPlugin extends JavaPlugin {
         BukkitTask historyPolls = villageHistoryPolls;
         BukkitTask residentPolls = residentLifePolls;
         BukkitTask dealPolls = privateDealPolls;
-        AutoCloseable[] owners = {conversations, warningPresentation, foundItemPresentation, dealPolls == null ? null : dealPolls::cancel,
+        AutoCloseable[] owners = {tools, conversations, warningPresentation, foundItemPresentation, dealPolls == null ? null : dealPolls::cancel,
                 () -> { privateDeals.forEach(PrivateDealReplay::close); privateDeals.clear(); },
                 residentPolls == null ? null : residentPolls::cancel, residentLife, historyPolls == null ? null : historyPolls::cancel, villageHistory, natures == null ? null : natures::cancel,
                 polls == null ? null : polls::cancel, buildingSweeps == null ? null : buildingSweeps::cancel, ingestion,
                 () -> getServer().getServicesManager().unregisterAll(this), startup};
+        tools = null;
+        answering = null;
         conversations = null;
         warningPresentation = null;
         foundItemPresentation = null;

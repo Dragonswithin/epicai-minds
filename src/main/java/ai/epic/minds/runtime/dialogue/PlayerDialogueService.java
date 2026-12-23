@@ -97,15 +97,15 @@ import java.util.function.Consumer;
  * collaborators must not block. Cancellation may arrive on any thread, touches only owned
  * futures/tokens, and suppresses late publication. This service owns session bindings, not the
  * supplied mind service, memory writer or dispatcher lifecycles. Close releases all sessions once and
- * clears its transient history. The operator journal survives shutdown. Failures expose bounded codes rather than provider exception text: a
- * turn refused by a spend cap ends with that cap's {@code spend_} code before any recall, and a
- * day's or a month's cap ends the player's open conversation so the resident is not kept standing;
- * a rate cap leaves the private conversation open (on the test server at
- * 03:01 on 2026-11-15 a rate refusal closed the talk, and the line after the wait went to public
- * chat); a provider failure ends
- * with the provider's own {@code model_} code.
- * Session retirement is otherwise safe from any thread: the hold owner keeps provider calls on the
- * server thread, and the player notices sent by {@link #sweep()} already run there.
+ * clears its transient history. The operator journal survives shutdown. Failures expose bounded codes
+ * rather than provider exception text: a turn refused by a spend cap ends with that cap's {@code spend_}
+ * code before any recall, and a day's or a month's cap ends the player's open conversation so the
+ * resident is not kept standing; a rate cap leaves the private conversation open, because the player's
+ * line after the wait would otherwise go to public chat; a provider failure ends with the provider's own
+ * {@code model_} code. Session retirement is otherwise safe from any thread: the hold owner keeps provider
+ * calls on the server thread, and the player notices sent by {@link #sweep()} already run there.
+ * {@link LastAttempts} keeps the code each player's latest tries ended with; {@link ReplyDiagnosis} reads
+ * it, and this service's books through {@link ConversationAdmission}.
  */
 public final class PlayerDialogueService implements AutoCloseable {
     /** Server ticks between {@link #sweep()} calls: conversation ends are noticed within a second. */
@@ -148,7 +148,9 @@ public final class PlayerDialogueService implements AutoCloseable {
     private final ConversationUpkeep upkeep;
     private final ResidentSwitch switching;
     private final ResidentFarewell farewells;
-    private final ConversationAdmission admission;
+    /** Also read by {@link ReplyDiagnosis}. */
+    final ConversationAdmission admission;
+    final LastAttempts attempts;
     private final ConversationMemoryHandover handover;
     private final Consumer<String> log;
     /** Each player's part in a conversation, by player. */
@@ -193,7 +195,8 @@ public final class PlayerDialogueService implements AutoCloseable {
         this.farewells = new ResidentFarewell(this, evidence, port, serverThread, dispatchMain,
                 settings.maxTalkMinutes(), log);
         this.admission = new ConversationAdmission(this, minds, evidence, holds, settings, sessions, actors,
-                () -> encounters);
+                () -> encounters, () -> pendingTurns);
+        this.attempts = new LastAttempts(clock);
         this.handover = new ConversationMemoryHandover(memories, port, dispatchMain, serverThread,
                 () -> closed, this::pacingStep);
     }
@@ -283,12 +286,12 @@ public final class PlayerDialogueService implements AutoCloseable {
      *     own included; otherwise the reason it is not, as {@link #say} would give it
      */
     public synchronized String open(UUID playerId, UUID entityId) {
-        return open(playerId, entityId, null);
+        return attempts.opening(playerId, entityId, open(playerId, entityId, null));
     }
 
     /** Opens the exact named resident within talking distance, including when the resident cannot see the caller. */
     synchronized String openNamed(DialogueTarget named) {
-        return open(named.playerId(), named.entityId(), named);
+        return attempts.opening(named.playerId(), named.entityId(), open(named.playerId(), named.entityId(), named));
     }
 
     private String open(UUID playerId, UUID entityId, DialogueTarget named) {
@@ -322,7 +325,7 @@ public final class PlayerDialogueService implements AutoCloseable {
             return clicked(session);
         }
         if (ResidentSwitch.waits(session, entityId)) {
-            switching.clickAfterReply(session, () -> open(playerId, entityId, named));
+            switching.clickAfterReply(session, named == null ? () -> open(playerId, entityId) : () -> openNamed(named));
             return SWITCHING;
         }
         if (session != null && session.pending != null) {
@@ -421,7 +424,6 @@ public final class PlayerDialogueService implements AutoCloseable {
         return true;
     }
 
-
     /** Starts a turn no player's line asked for, its stage direction said by nobody. */
     private void unasked(DialogueSession session, String stageDirection, boolean farewell, boolean firstWord) {
         DialogueSession.Turn turn = new DialogueSession.Turn(session, stageDirection, farewell, firstWord);
@@ -502,7 +504,7 @@ public final class PlayerDialogueService implements AutoCloseable {
         if (chatFocus(playerId).orElse(null) != clicked) {
             return Optional.empty();
         }
-        return Optional.of(say(playerId, clicked.target.entityId(), text));
+        return Optional.of(attempts.line(playerId, clicked.target.entityId(), say(playerId, clicked.target.entityId(), text)));
     }
 
     /** Captures the exact current session; a close/reopen with identical body ids cannot revive its approval. */

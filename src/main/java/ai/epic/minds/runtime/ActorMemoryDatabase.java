@@ -3,6 +3,7 @@ package ai.epic.minds.runtime;
 import ai.epic.minds.memory.DurableActorMemory;
 import ai.epic.minds.memory.JdbcCharacterMemoryRepository;
 import ai.epic.minds.memory.JdbcIngestionCursorStore;
+import ai.epic.minds.memory.JdbcMemorySummary;
 import ai.epic.minds.memory.JdbcPersonaStore;
 import ai.epic.minds.memory.JdbcWorldReset;
 import ai.epic.minds.memory.JdbcVillageHistoryStore;
@@ -31,8 +32,8 @@ import java.util.Optional;
  * empties the world-bound tables before anything reads them ("Automatic on a
  * new world"). A failed open closes the
  * new pool before propagating failure. Once returned, {@link DurableActorMemory} owns asynchronous
- * repository and pool cleanup, and the {@link SpendStore} and {@link PersonaStore} borrow the same
- * pool without closing it.
+ * repository and pool cleanup, and the {@link SpendStore}, {@link PersonaStore} and
+ * {@link JdbcMemorySummary} borrow the same pool without closing it.
  *
  * <p>A single memory worker needs one pooled connection. Acquisition/connect deadlines are
  * ten seconds, socket reads fifteen seconds, SQL statements ten seconds and lock waits five
@@ -51,13 +52,14 @@ public final class ActorMemoryDatabase {
      * @param personas reads and saves character sheets, run the same way
      * @param world what the start found of replacements of the residents' world; empty when Core
      *     could not be read
+     * @param summaries counts what one character remembers for an operator's question, run the same way
      */
     public record Storage(DurableActorMemory memory, SpendStore spend, PersonaStore personas,
                           Optional<JdbcWorldReset.Outcome> world, VillageHistoryStore villageHistory,
                           ai.epic.minds.memory.AppointmentStore appointments,
                           ai.epic.minds.runtime.budget.JdbcSmokeAllowance smokeAllowance,
                           ai.epic.minds.memory.AppointmentAuthority appointmentAuthority,
-                          ai.epic.minds.memory.PaidTalkOfferStore paidTalkOffers) {
+                          ai.epic.minds.memory.PaidTalkOfferStore paidTalkOffers, JdbcMemorySummary summaries) {
     }
 
     /** Opens durable memory alone, for callers that record no spend. */
@@ -111,7 +113,7 @@ public final class ActorMemoryDatabase {
             appointments.recover();
             return new Storage(new DurableActorMemory(repository, cursors, limits.maxActors(), limits.entriesPerActor(),
                     limits.maxPendingMemoryOperations(), Clock.systemUTC()), spend, personas, found, new JdbcVillageHistoryStore(pool), appointments, new ai.epic.minds.runtime.budget.JdbcSmokeAllowance(pool), repository.appointmentAuthority(),
-                    new ai.epic.minds.memory.JdbcPaidTalkOfferStore(pool));
+                    new ai.epic.minds.memory.JdbcPaidTalkOfferStore(pool), new JdbcMemorySummary(pool));
         } catch (SQLException | RuntimeException failure) {
             pool.close();
             throw failure;

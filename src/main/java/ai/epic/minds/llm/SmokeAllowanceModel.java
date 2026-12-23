@@ -59,6 +59,8 @@ public final class SmokeAllowanceModel implements LanguageModel {
         }
         return value.result;
     }
+    /** The wrapped provider's own states; a request the allowance refuses never reaches it and is not in them. */
+    @Override public List<LanguageModelState> states() {return delegate.states();}
     private static CompletableFuture<LanguageModelResult> unavailable(LanguageModelRequest request,String code) {
         return CompletableFuture.completedFuture(LanguageModelResult.unavailable(request,code));
     }

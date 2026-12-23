@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
@@ -14,7 +15,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Checks {@link PlayerTurnModel}: only a dialogue request whose input is a player's line goes to
  * the player-turn model, a bracketed cue and every other intent go to the ordinary one, each
- * request reaches exactly one model, and both are closed. No provider is reached.
+ * request reaches exactly one model, both report their state in that order, and both are closed. No
+ * provider is reached.
  */
 final class PlayerTurnModelTest {
     private static LanguageModelRequest request(LanguageModelRequest.Intent intent, String input) {
@@ -52,5 +54,22 @@ final class PlayerTurnModelTest {
                 "ordinary:Good morning."), sent);
         assertThrows(IllegalStateException.class, model::close);
         assertEquals(List.of("ordinary", "spoken"), closed);
+    }
+
+    @Test
+    void itGivesTheOrdinaryModelsStateBeforeThePlayerTurnModels() {
+        LanguageModelState ordinary = new LanguageModelState(1, 2, 0, 4, false, Optional.empty(), Optional.empty());
+        LanguageModelState spoken = new LanguageModelState(0, 1, 0, 2, false, Optional.empty(), Optional.empty());
+
+        assertEquals(List.of(ordinary, spoken), new PlayerTurnModel(standing(ordinary), standing(spoken)).states());
+        assertEquals(List.of(), new DisabledLanguageModel().states(), "no provider, no state");
+    }
+
+    private static LanguageModel standing(LanguageModelState state) {
+        return new LanguageModel() {
+            @Override public CompletableFuture<LanguageModelResult> generate(LanguageModelRequest r) { throw new AssertionError("nothing is sent"); }
+            @Override public List<LanguageModelState> states() { return List.of(state); }
+            @Override public void close() { }
+        };
     }
 }

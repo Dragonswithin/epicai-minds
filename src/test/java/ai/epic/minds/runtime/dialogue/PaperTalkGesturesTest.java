@@ -112,7 +112,10 @@ final class PaperTalkGesturesTest {
         });
         when(controller.chatFocus(playerId)).thenReturn(Optional.empty());
         when(controller.say(any(), any(), any())).thenReturn(new CompletableFuture<>());
-        when(controller.sayFromChat(any(), any())).thenCallRealMethod();
+        // As the service does it: only the session that is still the player's chat focus takes the line.
+        when(controller.sayFromChat(any(), any())).thenAnswer(call -> controller.chatFocus(playerId)
+                .filter(focus -> focus == call.getArgument(0))
+                .map(focus -> controller.say(playerId, focus.target.entityId(), call.getArgument(1))));
         residents.add(entityId);
         gestures = new PaperTalkGestures(plugin, core, new PlayerDialogueSettings(true, 4, 2, 6),
                 id -> residents.contains(id) ? ApiResult.success(resident())

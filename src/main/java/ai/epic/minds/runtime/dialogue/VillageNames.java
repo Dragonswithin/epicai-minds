@@ -37,9 +37,9 @@ import java.util.function.Supplier;
  * the last, and a village whose request failed, whose name was refused or could not be stored is
  * left alone for {@link #RETRY_MILLIS}. A village is not described at all while another is being
  * named or the interval runs, and a village once seen with a name is not looked at again while
- * this owner lives (at most {@link #MAX_NAMED} are remembered), unless an operator has its name
- * thrown away ({@link #forget}): it is then named afresh at the next talk, and unlike the name it
- * had. The request is made outside the
+ * this owner lives (at most {@link #MAX_NAMED} are remembered), unless {@link VillageRenaming} changes
+ * its name at somebody's word ({@link #forget}): one left without a name is then named afresh at the
+ * next talk, and unlike the name it had. The request is made outside the
  * conversation (the supplied generator charges it to the actor and the server), so a talk that
  * ends does not waste it.
  *
@@ -140,11 +140,12 @@ public final class VillageNames {
     }
 
     /**
-     * Has a village named afresh at an operator's word: it is no longer held to be named or left
-     * alone, so the next turn of a talk with one of its residents asks for a name, and the name
-     * it had is kept out of the running so that the same one is not written again.
+     * Takes note that {@link VillageRenaming} changed a village's name: the village is no longer held
+     * to be named or left alone, so the next turn of a talk with one of its residents looks at it
+     * again. One left without a name is then named afresh, and the name it had is kept out of the
+     * running so that the same one is not written again.
      *
-     * @param formerName the name the operator threw away, when the village had one
+     * @param formerName the name that was thrown away; empty when the village was given one instead
      */
     public synchronized void forget(String villageKey, Optional<String> formerName) {
         Objects.requireNonNull(villageKey, "villageKey");

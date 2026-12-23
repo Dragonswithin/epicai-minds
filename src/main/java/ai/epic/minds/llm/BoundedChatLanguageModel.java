@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
@@ -36,7 +37,10 @@ import java.util.function.LongSupplier;
  * <p>A provider's failure is otherwise reduced to a generic dialogue outcome, so each change of
  * failure reason goes to the failure reporter once; a success, or a cache pre-warm that reached the
  * provider ({@link LanguageModelResult#PREWARMED}), rearms it and is never reported. The reporter receives
- * only stable reason codes, runs outside the admission lock and must not block.
+ * only stable reason codes, runs outside the admission lock and must not block. {@link #states} gives
+ * the latest failure and the time of the latest usable reply on request, beside the places taken now;
+ * a request turned away unsent, because the queue is full or this owner closed, is no provider failure
+ * and is not in it.
  *
  * <p>Every result carries {@link ModelUsage}: the protocol's measured counts when a reply was read,
  * {@link ModelUsage#unknown()} when the request was sent and no reply was read (a deadline, a
@@ -56,6 +60,11 @@ public final class BoundedChatLanguageModel implements LanguageModel {
     private final Set<Pending> active = new HashSet<>();
     private int dialogueStreak;
     private String reportedFailure;
+    /** The latest failed request's reason and end, and the latest usable reply's, by the monotonic clock. */
+    private String lastFailure;
+    private long lastFailureAt;
+    private boolean answeredBefore;
+    private long lastAnswerAt;
     private boolean closed;
 
     public BoundedChatLanguageModel(ChatTransport transport, ChatProtocol protocol, ChatAdmissionLimits limits,
@@ -231,7 +240,7 @@ public final class BoundedChatLanguageModel implements LanguageModel {
         }
     }
 
-    /** Returns a reason to report only when it differs from the last reported one. */
+    /** Notes how a request ended; returns a reason to report only when it differs from the last reported one. */
     private String noteOutcome(LanguageModelResult result) {
         if (result == null || closed) {
             return null;
@@ -239,13 +248,26 @@ public final class BoundedChatLanguageModel implements LanguageModel {
         if (result.status() == LanguageModelResult.Status.COMPLETED
                 || LanguageModelResult.PREWARMED.equals(result.reason())) {
             reportedFailure = null; // A pre-warm that reached the provider ended as it should.
+            answeredBefore = true;
+            lastAnswerAt = monotonicClock.getAsLong();
             return null;
         }
+        lastFailure = result.reason();
+        lastFailureAt = monotonicClock.getAsLong();
         if (result.reason().equals(reportedFailure)) {
             return null;
         }
         reportedFailure = result.reason();
         return reportedFailure;
+    }
+
+    @Override
+    public synchronized List<LanguageModelState> states() {
+        long now = monotonicClock.getAsLong();
+        return List.of(new LanguageModelState(active.size(), limits.maxConcurrent(), dialogue.size() + summaries.size(),
+                limits.queueCapacity(), closed, lastFailure == null ? Optional.empty()
+                        : Optional.of(new LanguageModelState.Failure(lastFailure, Duration.ofNanos(now - lastFailureAt))),
+                answeredBefore ? Optional.of(Duration.ofNanos(now - lastAnswerAt)) : Optional.empty()));
     }
 
     private ArrayDeque<Pending> queue(Pending pending) {

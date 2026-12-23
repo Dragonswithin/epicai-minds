@@ -19,8 +19,9 @@ import java.util.UUID;
  * when Villagers is. {@link VillageNames} decides when a village
  * is named and {@link VillageNamePrompt} what the request says; this plugin keeps no copy of a
  * name, so a resident's prompt reads it back from Villagers through {@link VillagePlacesPort}.
- * An operator may set a village's name by hand or have it written again;
- * {@link #villageAt} and {@link #rename} serve {@link MindsOperatorCommand} for that.
+ * An operator may set a village's name by hand or have it written again, and an
+ * AI assistant with full access may set one. {@link VillageRenaming} does both, through
+ * {@link #villageAt}, {@link #names} and {@link #rename}.
  *
  * <p>The port is asked on the server thread and must not block or load chunks. An implementer that
  * cannot answer returns empty or false rather than throwing.
@@ -68,7 +69,8 @@ public interface VillageNamePort {
     Optional<Facts> describe(UUID actorId);
 
     /**
-     * A village an operator stands in.
+     * A village whose name somebody may change: the one an operator stands in, or the one an AI
+     * assistant gives the key of.
      *
      * @param villageKey the owner's key for the village
      * @param name the name it has, when it has one
@@ -80,6 +82,27 @@ public interface VillageNamePort {
             Objects.requireNonNull(name, "name");
             namesTaken = List.copyOf(namesTaken);
         }
+
+        /**
+         * One of the villages {@link VillageNamePort#names} gives, beside the names of the rest.
+         *
+         * @param villageKey a key that {@code names} holds
+         */
+        public static Standing among(String villageKey, Map<String, Optional<String>> names) {
+            return new Standing(villageKey, names.get(villageKey), names.entrySet().stream()
+                    .filter(other -> !other.getKey().equals(villageKey))
+                    .flatMap(other -> other.getValue().stream()).toList());
+        }
+    }
+
+    /**
+     * Every village on the owner's record by its key, each with its name when it has one.
+     *
+     * @return empty when they cannot be said now, which includes that one village's name cannot: a
+     *     village is never passed off as nameless, nor its name as free
+     */
+    default Optional<Map<String, Optional<String>>> names() {
+        return Optional.empty();
     }
 
     /**
@@ -91,7 +114,7 @@ public interface VillageNamePort {
     }
 
     /**
-     * Sets, replaces or clears a village's name at an operator's word.
+     * Sets, replaces or clears a village's name at somebody's word.
      *
      * @param name the new name, or empty to leave the village without one
      * @return whether the owner took the change; an owner that cannot rename answers false

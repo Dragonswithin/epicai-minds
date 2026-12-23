@@ -24,7 +24,8 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 
 /**
- * Verifies how a request is priced, charged, logged and saved, with a fixed clock, Claude Haiku
+ * Verifies how a request is priced, charged, logged and saved, and that explaining a refusal or
+ * reporting the spend agrees with both and leaves no trace, with a fixed clock, Claude Haiku
  * 5.5 prices, a captured logger and a hand-completed saver in place of storage. No provider,
  * database or Paper server participates.
  */
@@ -241,6 +242,57 @@ final class InferenceBudgetTest {
         assertTrue(logged.get(1).startsWith("Model request: intent=DIALOGUE_PREWARM outcome=UNAVAILABLE(model_cache_prewarmed)"),
                 logged.get(1));
         assertTrue(logged.get(1).contains("cache_write=3752"));
+    }
+
+    @Test
+    void anExplanationIsTheRefusalTheNextRequestWouldGetAndTheReportIsWhatUsagePrints() {
+        SpendLimits tight = new SpendLimits(new SpendLimits.Limit(1_000_000_000L, 1_000_000_000L, 60),
+                new SpendLimits.Limit(20_000_000, 20_000_000, 2), new SpendLimits.Limit(1_000_000_000L, 1_000_000_000L, 60),
+                true);
+        InferenceBudget budget = budget(tight);
+        assertTrue(budget.explain(Optional.of(player), actor).isEmpty());
+
+        budget.admit(Optional.of(player), actor, request(1_000));
+        budget.admit(Optional.of(player), actor, request(1_000));
+        logged.clear();
+        SpendRefusal rate = budget.explain(Optional.of(player), actor).orElseThrow();
+        SpendReport report = budget.report(Optional.of(player));
+
+        assertTrue(logged.isEmpty(), "Neither read leaves a trace.");
+        assertEquals("spend_player_rate", rate.code());
+        assertEquals("budget.player.requests-per-minute", rate.rule());
+        assertEquals(Optional.of(NOON.plusSeconds(60)), rate.clearsAt());
+        assertEquals(budget.refusal(Optional.of(player), actor), Optional.of(rate.code()));
+        assertTrue(budget.explain(Optional.of(UUID.randomUUID()), actor).isEmpty());
+        assertEquals(budget.describe(Optional.of(player)), report.lines());
+        assertEquals(2, report.player().orElseThrow().requestsLastMinute());
+        assertEquals(2 * ((1_000 + 512) * 125L + 2_048 * 500L), report.player().orElseThrow().usage().reservedNanoUsd());
+        assertTrue(report.pacing().isEmpty());
+        assertTrue(saves.isEmpty());
+    }
+
+    @Test
+    void aPacingRefusalIsExplainedWithoutLoggingTheStepThatTheNextRequestLogs() {
+        long usd = 1_000_000_000L;
+        SpendPacing.Settings on = new SpendPacing.Settings(true, 200 * usd, 0, 10, 3, 15, new double[]{1.2, 1.4, 1.6, 1.8});
+        InferenceBudget spent = new InferenceBudget(SpendLimits.from(new org.bukkit.configuration.MemoryConfiguration()),
+                on, List.of(
+                new SpendTotal(Scope.SERVER, SpendTotal.SERVER_ID, Period.DAY, SpendLedger.epochDay(NOON), 9 * usd, 1),
+                new SpendTotal(Scope.SERVER, SpendTotal.SERVER_ID, Period.MONTH, SpendLedger.monthStart(NOON), 9 * usd, 1)),
+                HAIKU, intent -> 2_048, request -> request.input(), fixedClock(), this::save, logger);
+
+        SpendRefusal tired = spent.explain(Optional.of(player), actor).orElseThrow();
+        SpendReport.Pace pace = spent.report(Optional.empty()).pacing().orElseThrow();
+        assertTrue(logged.isEmpty(), "Asking neither notes nor logs a change of the step.");
+        assertEquals("spend_pace_tired", tired.code());
+        assertEquals(Optional.of(Instant.parse("2026-11-10T00:00:00Z")), tired.clearsAt());
+        assertTrue(tired.seen().startsWith("step 5 of 5, with $9.0000 of today's $8.18 allowance spent"), tired.seen());
+        assertEquals(SpendPacing.REFUSE, pace.step());
+        assertEquals(191 * usd, pace.leftNanoUsd());
+
+        assertEquals(Optional.of(tired.code()), spent.refusal(Optional.of(player), actor));
+        assertTrue(logged.getFirst().startsWith("Spend pacing: step=5"), "The next request still logs the change.");
+        assertEquals(spent.describe(Optional.empty()), spent.report(Optional.empty()).lines());
     }
 
     @Test

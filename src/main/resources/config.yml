@@ -581,3 +581,18 @@ memory:
   # Maximum admitted SQL operations (running plus queued), integer 1..1024.
   # One worker executes them; overflow fails immediately, never on the caller.
   max-pending-operations: 128
+# What an AI assistant on this computer may do with this plugin. It connects through this plugin's
+# jar (README, "Connect an assistant") and a private file, ai-tools.sock in this folder. Only the
+# system account that runs the server can use that file, and it opens no network port. Read when the
+# server starts.
+#   off   nothing; the file does not exist (default)
+#   read  look at the plugin's state
+#   full  also change it, by the same rules as the commands; each change is planned first and logged
+# Before you choose full: it also lets the assistant read what players said to residents, as the
+# residents remember it, even what a player told one in confidence. Those words then reach the
+# assistant and the company that runs it. With read they are withheld.
+# The one change that full allows is a village's name. Neither word lets the assistant speak for a
+# resident or a player, send a model request, change a provider, a key or a spending limit, or see
+# a key, an address or a prompt.
+ai-tools:
+  access: "off"

@@ -37,7 +37,8 @@ import java.util.function.BooleanSupplier;
  * result for an unloaded resident. Provider exceptions become generic unavailable outcomes;
  * exception messages and provider result messages are never copied into context. Event
  * attribution ({@link #residentAt}) compares the profile's {@code createdAtMillis} with the
- * event time so replayed events never reach a replacement character.
+ * event time so replayed events never reach a replacement character. {@link #roster} lists every
+ * recorded resident by name and ids for an operator's question.
  *
  * <p>The caller owns scheduling and supplies a service-availability check when retaining this
  * reader across provider lifecycle changes. The two-argument constructor leaves availability
@@ -235,6 +236,34 @@ public final class VillagerContextReader {
                 return identityMismatch("villagers_entity_identity_mismatch");
             }
             return captured;
+        } catch (RuntimeException | LinkageError failure) {
+            return unavailable("villagers_context_unavailable");
+        }
+    }
+
+    /**
+     * Every resident Villagers has recorded, in Villagers' order; recorded is not proof of life.
+     * Server thread only.
+     *
+     * @return the residents, or a typed failure while Villagers is absent, too old or cannot answer
+     */
+    public ApiResult<List<RosterResident>> roster() {
+        if (!serverThread.getAsBoolean()) {
+            return ApiResult.failure(ApiOutcome.UNAVAILABLE, "server_thread_required",
+                    "Villagers context capture requires the Paper server thread.");
+        }
+        try {
+            if (!available.getAsBoolean()) {
+                return unavailable("villagers_service_unavailable");
+            }
+            if (!api.apiVersion().supports(REQUIRED_API)) {
+                return ApiResult.failure(ApiOutcome.UNSUPPORTED, "villagers_api_incompatible",
+                        "Villagers context requires API " + REQUIRED_API.major() + "." + REQUIRED_API.minor()
+                                + " or a compatible minor version.");
+            }
+            return ApiResult.success(api.residents().residents().stream().map(profile -> new RosterResident(
+                    profile.identityId(), profile.actorId().value(), profile.identityName(),
+                    profile.professionDisplayName(), profile.villageKey())).toList());
         } catch (RuntimeException | LinkageError failure) {
             return unavailable("villagers_context_unavailable");
         }

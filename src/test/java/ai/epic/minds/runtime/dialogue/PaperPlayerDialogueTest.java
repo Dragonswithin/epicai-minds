@@ -54,7 +54,8 @@ import org.junit.jupiter.api.Test;
  * Offline checks for EpicAI-Minds' Paper capture and publication boundary using mocked APIs.
  *
  * <p>No Paper server, world, model, database, socket or scheduler worker is started. These checks
- * exercise consumer rejection of stale identity/body/proximity evidence, the presence read that
+ * exercise consumer rejection of stale identity/body/proximity evidence, that an examination names the
+ * same rule the capture stops at, the presence read that
  * ends a conversation, and who is shown each side of a conversation: the player, the other
  * players holding the talk permission within overhearing of the resident, and over the resident's
  * head the same players. They do not test Core or Villagers implementations, and what a player
@@ -311,6 +312,70 @@ final class PaperPlayerDialogueTest {
         when(actor.lifecycleState()).thenReturn(ActorLifecycleState.ACTIVE);
         when(body.isDead()).thenReturn(true);
         assertFalse(adapter.capture(playerId, entityId).succeeded());
+    }
+
+    /** One change to the world the fixture sets up, and the rule that then stands in the way. */
+    private record Broken(String rule, String seen, Runnable change) {
+    }
+
+    @Test
+    void anExaminationNamesTheVeryRuleThatStopsTheCaptureAndWhatItSaw() {
+        List<Broken> changes = List.of(
+                new Broken("core_running", "a plugin that is off, or another EpicAI-Core service than this plugin started with",
+                        () -> when(services.load(EpicAiCoreApi.class)).thenReturn(null)),
+                new Broken("player_online", "not online", () -> when(server.getPlayer(playerId)).thenReturn(null)),
+                new Broken("player_alive", "dead", () -> when(player.isDead()).thenReturn(true)),
+                new Broken("permission", "epicai.minds.talk is false",
+                        () -> when(player.hasPermission("epicai.minds.talk")).thenReturn(false)),
+                new Broken("resident_body", "no loaded body", () -> when(server.getEntity(entityId)).thenReturn(null)),
+                new Broken("resident_body", "a dead body", () -> when(body.isDead()).thenReturn(true)),
+                new Broken("resident_known", "villagers_resident_not_found", () -> resident.set(ApiResult.failure(
+                        ApiOutcome.NOT_FOUND, "villagers_resident_not_found", "No recorded resident."))),
+                new Broken("resident_settled", "resident_replacing", () -> resident.set(ApiResult.success(
+                        new VillagerMindContext(actorId.value(), characterId, "Bob", "farmer", "male", "village", "DAY",
+                                Optional.empty(), ApiOutcome.UNAVAILABLE, "resident_replacing")))),
+                new Broken("body_bound", "a body that is not bound to the resident",
+                        () -> when(actor.bindingAvailable()).thenReturn(false)),
+                new Broken("body_current", "health 20.0, read 1 ticks ago", () -> when(physical.capturedTick()).thenReturn(122L)),
+                new Broken("distance", "9.0 blocks apart; the limit is 6.0",
+                        () -> when(physical.position()).thenReturn(position(worldId, 10))),
+                new Broken("distance", "in different worlds; the limit is 6.0",
+                        () -> when(physical.position()).thenReturn(position(UUID.randomUUID(), 0))),
+                new Broken("line_of_sight", "not clear", () -> when(perception.sightLine(any(), any()))
+                        .thenReturn(ApiResult.success(new SightLine(false, 1.0, 2)))));
+        for (Broken broken : changes) {
+            currentVisibleBody();
+            when(player.isDead()).thenReturn(false);
+            when(body.isDead()).thenReturn(false);
+            ParticipantCapture.Examination whole = adapter.examine(playerId, entityId, true);
+            assertTrue(whole.refusal().isEmpty() && whole.findings().stream().allMatch(ParticipantCapture.Finding::met));
+            assertEquals(12, whole.findings().size());
+            assertTrue(adapter.capture(playerId, entityId).succeeded());
+            broken.change().run();
+
+            ParticipantCapture.Examination stopped = adapter.examine(playerId, entityId, true);
+            ParticipantCapture.Finding last = stopped.findings().getLast();
+            assertEquals(broken.rule(), last.rule());
+            assertFalse(last.met(), broken.rule());
+            assertEquals(broken.seen(), last.seen());
+            assertTrue(stopped.findings().stream().limit(stopped.findings().size() - 1).allMatch(ParticipantCapture.Finding::met));
+            assertEquals(Optional.of(adapter.capture(playerId, entityId).code()), stopped.refusal(), broken.rule());
+        }
+        assertEquals("line_of_sight", changes.getLast().rule());
+        assertTrue(adapter.examine(playerId, entityId, false).refusal().isEmpty(), "an open conversation needs no sight");
+        verify(player, never()).sendMessage(any(Component.class));
+    }
+
+    @Test
+    void anExaminationOfAResidentWithoutABodyOrOffTheServerThreadReadsNoFurther() {
+        ParticipantCapture.Finding body = adapter.examine(playerId, null, true).findings().getLast();
+        assertEquals("resident_body", body.rule());
+        assertEquals("no loaded body", body.seen());
+        assertEquals(0, residentReads.get());
+
+        when(server.isPrimaryThread()).thenReturn(false);
+        assertEquals(new ParticipantCapture.Examination(List.of(), Optional.of("server_thread_required")),
+                adapter.examine(playerId, entityId, true));
     }
 
     @Test

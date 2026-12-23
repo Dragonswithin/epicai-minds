@@ -31,9 +31,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Offline checks that {@link VillagerVillageNames} describes only the village a resident's own
  * profile names, gathers the other villages' names from the roster, names only a village that has
- * no name, finds for an operator the village that holds a spot and sets or clears its name
- * outright, and answers nothing when it cannot read. Villagers' API is mocked; what it holds of a
- * village and how it keeps a name are not exercised.
+ * no name, reads every village with its name, finds for an operator the one that holds a spot, sets
+ * or clears a name outright, and answers nothing when it cannot read. Villagers' API is mocked; what
+ * it holds of a village and how it keeps a name are not exercised.
  */
 final class VillagerVillageNamesTest {
     private final EpicAiVillagersApi api = mock(EpicAiVillagersApi.class);
@@ -120,6 +120,25 @@ final class VillagerVillageNamesTest {
 
         when(villages.name("south")).thenThrow(new IllegalStateException("private"));
         assertEquals(VillagerVillageNames.Neighbourhood.UNKNOWN, VillagerVillageNames.neighbourhood(api, "south"));
+    }
+
+    @Test
+    void everyVillageIsGivenWithItsNameOrNoneIs() {
+        assertEquals(Optional.of(Map.of("north", Optional.empty(), "south", Optional.of("Dry Creek"), "east", Optional.empty())),
+                names.names());
+
+        when(villages.name("east")).thenReturn(ApiResult.failure(ApiOutcome.UNAVAILABLE, "village_names_unread", "Not now."));
+        assertTrue(names.names().isEmpty(), "east is not passed off as nameless");
+        assertTrue(names.describe(actor).isEmpty(), "and no name is written while one may be taken unseen");
+        when(villages.name("east")).thenThrow(new IllegalStateException("private"));
+        assertTrue(names.names().isEmpty());
+        when(residents.residents()).thenReturn(List.of());
+        assertEquals(Optional.of(Map.of()), names.names(), "no village at all is an answer");
+        serverThread = false;
+        assertTrue(names.names().isEmpty());
+        serverThread = true;
+        available = false;
+        assertTrue(names.names().isEmpty());
     }
 
     @Test

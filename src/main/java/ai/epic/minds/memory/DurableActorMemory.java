@@ -1,6 +1,7 @@
 package ai.epic.minds.memory;
 
 import ai.epic.minds.memory.ActorMemoryBindings.Binding;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -38,7 +39,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * character attribution. The optional {@link IngestionCursorStore} runs on the same worker, so a
  * cursor saved after a batch's write futures completed is never ahead of those writes.
  * {@link #runOnStorage} lends that worker to another owner's blocking SQL on the shared pool (the
- * spend store), under the same operation bound, so the pool keeps one writer.
+ * spend store), under the same operation bound, so the pool keeps one writer. {@link #state} says
+ * how busy the worker is and how its latest database work ended, without asking the database.
  *
  * <p>{@link #close()} stops admission immediately, rejects queued work and invalidates leases.
  * A running operation finishes under the repository's configured JDBC deadlines, then the same
@@ -63,6 +65,8 @@ public final class DurableActorMemory implements AutoCloseable {
     private final ThreadPoolExecutor executor;
     private final CompletableFuture<Void> termination = new CompletableFuture<>();
     private int pendingOperations;
+    private MemoryStorageState.Failure lastFailure;
+    private Instant lastSuccessAt;
     private boolean closed;
 
     public DurableActorMemory(
@@ -261,6 +265,27 @@ public final class DurableActorMemory implements AutoCloseable {
         return submit(null, Objects.requireNonNull(work, "work"), null);
     }
 
+    /** How busy the storage worker is and how its latest work ended, from this process's own records. Any thread. */
+    public synchronized MemoryStorageState state() {
+        return new MemoryStorageState(pendingOperations, maxPendingOperations, closed, Optional.ofNullable(lastFailure),
+                Optional.ofNullable(lastSuccessAt));
+    }
+
+    /** Notes a failure only when the database raised it: a stale binding or a refused value says nothing of storage. */
+    private synchronized void noteFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null && cause.getCause() != cause; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql) {
+                lastFailure = new MemoryStorageState.Failure(sql.getClass().getSimpleName() + ", SQLSTATE "
+                        + (sql.getSQLState() == null ? "none" : sql.getSQLState()), clock.instant());
+                return;
+            }
+        }
+    }
+
+    private synchronized void noteSuccess() {
+        lastSuccessAt = clock.instant();
+    }
+
     private IngestionCursorStore requireCursors() {
         if (cursors == null) {
             throw new IllegalStateException("No ingestion cursor store is configured.");
@@ -427,9 +452,13 @@ public final class DurableActorMemory implements AutoCloseable {
                     current = binding == null || bindings.isCurrent(binding);
                 }
                 T value = current ? work.call() : stale.call();
+                if (current) {
+                    noteSuccess();
+                }
                 release();
                 result.complete(value);
             } catch (Exception failure) {
+                noteFailure(failure);
                 release();
                 result.completeExceptionally(failure);
             } finally {

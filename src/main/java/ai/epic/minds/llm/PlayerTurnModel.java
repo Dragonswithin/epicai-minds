@@ -1,7 +1,9 @@
 package ai.epic.minds.llm;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 /**
  * Sends a player's own spoken turn to one model and every other request to another (the maintainer,
@@ -52,6 +54,12 @@ public final class PlayerTurnModel implements LanguageModel {
     @Override
     public CompletableFuture<LanguageModelResult> generate(LanguageModelRequest request) {
         return (applies(request) ? playerTurn : ordinary).generate(request);
+    }
+
+    /** The ordinary model's state, then the player-turn model's. */
+    @Override
+    public List<LanguageModelState> states() {
+        return Stream.concat(ordinary.states().stream(), playerTurn.states().stream()).toList();
     }
 
     /** Closes both models; the player-turn model is closed even when closing the ordinary one fails. */

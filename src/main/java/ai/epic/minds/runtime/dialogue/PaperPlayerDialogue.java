@@ -5,11 +5,6 @@ import ai.epic.core.api.ApiResult;
 import ai.epic.core.api.EpicAiCoreApi;
 import ai.epic.core.api.WorldPosition;
 import ai.epic.core.api.actor.ActorId;
-import ai.epic.core.api.actor.ActorKind;
-import ai.epic.core.api.actor.ActorLifecycleState;
-import ai.epic.core.api.actor.ActorProviderKey;
-import ai.epic.core.api.actor.ActorSnapshot;
-import ai.epic.core.api.perception.SightLine;
 import ai.epic.core.api.state.PhysicalStateSnapshot;
 import ai.epic.minds.runtime.villagers.VillagerMindContext;
 import java.util.ArrayList;
@@ -35,19 +30,13 @@ import org.bukkit.plugin.java.JavaPlugin;
  * Captures the participants of a conversation between a player and a resident, and shows what
  * they say to the player and to those near enough to hear.
  *
- * <p>Villagers supplies current character facts, while fresh Core binding/physical evidence,
- * Paper liveness and distance, and Core's {@code perception().sightLine} verdict from the
- * resident's eyes to the player's eyes authorize each capture. The sight line is asked only to
+ * <p>{@link ParticipantCapture} decides each capture by one ordered walk through the rules for the
+ * player, the resident, its body and their distance. The resident's sight line is asked only to
  * open a conversation ({@link #capture}); a further line ({@link #captureOpen}) needs the same
  * identity, body and distance but not sight, and a reply ({@link #publish}) needs the same
  * identity and body within {@code dialogue.hearing-radius-blocks} rather than talking distance,
- * so a reply already asked for is not lost when one of the two has moved a few blocks. The
- * supplied entity lookup must recheck Villagers' current roster: its reconciliation index alone
- * can retain a previous body or character. The body must be bound under Core's
- * {@code ActorProviderKey.paperMannequin} key for the targeted entity; other provider namespaces
- * fail closed. A resident whose Villagers activity reads {@code resident_replacing} is nobody to
- * talk to: for those few seconds its profile still names the character that died.
- * No capture loads chunks, controls actors or treats cached activity as current physical evidence.
+ * so a reply already asked for is not lost when one of the two has moved a few blocks.
+ * {@link #examine} walks the same rules for an operator's question and says what each saw.
  * {@link #presence} is the lighter repeating read that decides whether an open conversation
  * continues, and {@link #notice} carries its status lines to the player. The permission to talk
  * is read at every capture and publication, by {@link #presence}, which tells a player who lost
@@ -72,8 +61,6 @@ public final class PaperPlayerDialogue implements PlayerDialoguePort, AutoClosea
     public static final String TALK_PERMISSION = "epicai.minds.talk";
     /** Gates {@code /minds usage} and {@code /minds nature}. */
     public static final String ADMIN_PERMISSION = "epicai.minds.admin";
-    /** Villagers' activity code while a death replacement is completing in a resident's bed slot. */
-    private static final String REPLACING = "resident_replacing";
     /** Most lines one reply is shown in over a resident's head. */
     static final int MAX_OVERHEAD_PAGES = 3;
     /** Ticks a line shows over a resident's head beside one for each of its characters, and the least it shows. */
@@ -83,7 +70,7 @@ public final class PaperPlayerDialogue implements PlayerDialoguePort, AutoClosea
     private final Server server;
     private final EpicAiCoreApi core;
     private final PlayerDialogueSettings settings;
-    private final Function<UUID, ApiResult<VillagerMindContext>> byEntity;
+    private final ParticipantCapture participants;
     private final Supplier<Optional<ResidentSpeechPort>> speech;
     private final ai.epic.minds.runtime.chat.MindsChatPresentation chat;
     /** The newest reply being shown over each resident's head, so an older one's later lines are dropped. */
@@ -111,7 +98,7 @@ public final class PaperPlayerDialogue implements PlayerDialoguePort, AutoClosea
         this.server = plugin.getServer();
         this.core = Objects.requireNonNull(core, "core");
         this.settings = Objects.requireNonNull(settings, "settings");
-        this.byEntity = Objects.requireNonNull(byEntity, "byEntity");
+        this.participants = new ParticipantCapture(plugin, core, settings, byEntity, () -> closed);
         this.speech = Objects.requireNonNull(speech, "speech");
         this.chat = Objects.requireNonNull(chat, "chat");
     }
@@ -139,65 +126,13 @@ public final class PaperPlayerDialogue implements PlayerDialoguePort, AutoClosea
         return Math.max(settings.maxDistance(), settings.hearingRadius());
     }
 
-    /** @param reach the farthest the two may be apart, in blocks */
     private ApiResult<DialogueTarget> capture(UUID playerId, UUID entityId, boolean needsSight, double reach) {
-        Objects.requireNonNull(playerId, "playerId");
-        Objects.requireNonNull(entityId, "entityId");
-        if (!server.isPrimaryThread()) {
-            return unavailable("server_thread_required");
-        }
-        if (closed || !settings.enabled()) {
-            return unavailable("player_dialogue_disabled");
-        }
-        try {
-            if (!plugin.isEnabled() || !server.getPluginManager().isPluginEnabled("EpicAI-Core")
-                    || server.getServicesManager().load(EpicAiCoreApi.class) != core) {
-                return unavailable("player_dialogue_service_unavailable");
-            }
-            Player player = server.getPlayer(playerId);
-            Entity entity = server.getEntity(entityId);
-            if (player == null || !player.isOnline() || !player.isValid() || !player.isInWorld()
-                    || !playerId.equals(player.getUniqueId()) || player.isDead() || !player.hasPermission(TALK_PERMISSION)
-                    || !(entity instanceof Mannequin) || !entity.isValid() || !entity.isInWorld()
-                    || entity.isDead() || !entityId.equals(entity.getUniqueId())) {
-                return unavailable("player_dialogue_participant_unavailable");
-            }
-            ApiResult<VillagerMindContext> residentResult = byEntity.apply(entityId);
-            if (residentResult == null || !residentResult.succeeded()) {
-                return unavailable("player_dialogue_resident_unavailable");
-            }
-            VillagerMindContext resident = residentResult.value().orElseThrow();
-            if (REPLACING.equals(resident.activityCode())) {
-                // Until Villagers records a dead character's replacement, its profile still names the dead one.
-                return unavailable("player_dialogue_resident_unavailable");
-            }
-            ActorId actorId = new ActorId(resident.actorId());
-            ApiResult<ActorSnapshot> actorResult = core.actors().snapshot(actorId);
-            if (!actorResult.succeeded()) {
-                return unavailable("player_dialogue_body_unavailable");
-            }
-            ActorSnapshot actor = actorResult.value().orElseThrow();
-            if (!actorId.equals(actor.actorId()) || !ActorKind.MANNEQUIN.equals(actor.kind())
-                    || !actor.bindingAvailable() || !liveLifecycle(actor.lifecycleState())
-                    || !ActorProviderKey.paperMannequin(entityId).equals(actor.providerKey())) {
-                return unavailable("player_dialogue_body_unavailable");
-            }
-            ApiResult<PhysicalStateSnapshot> physicalResult = core.state().physical(actorId);
-            if (!physicalResult.succeeded()) {
-                return unavailable("player_dialogue_body_unavailable");
-            }
-            PhysicalStateSnapshot physical = physicalResult.value().orElseThrow();
-            if (!actorId.equals(physical.actorId()) || !Double.isFinite(physical.health()) || !(physical.health() > 0)
-                    || physical.capturedTick() != server.getCurrentTick()
-                    || !within(player, entity, physical.position(), reach)
-                    || (needsSight && !residentSees(actorId, player))) {
-                return unavailable("player_dialogue_target_unreachable");
-            }
-            return ApiResult.success(new DialogueTarget(resident.actorId(), resident.characterId(),
-                    entityId, playerId, player.getName(), resident.displayName()));
-        } catch (RuntimeException | LinkageError failure) {
-            return unavailable("player_dialogue_capture_failed");
-        }
+        return participants.capture(playerId, entityId, needsSight, reach);
+    }
+
+    /** What each rule for these two sees now, as {@link ParticipantCapture#examine} walks them. Server thread. */
+    ParticipantCapture.Examination examine(UUID playerId, UUID entityId, boolean needsSight) {
+        return participants.examine(playerId, entityId, needsSight);
     }
 
     /** Samples the same monotonic tick used by the Paper scheduler for the actual click and its expiry. */
@@ -233,7 +168,7 @@ public final class PaperPlayerDialogue implements PlayerDialoguePort, AutoClosea
             if (!Double.isFinite(state.health()) || !(state.health() > 0)) {
                 return Presence.RESIDENT_GONE;
             }
-            return within(player, entity, state.position(), settings.maxDistance())
+            return ParticipantCapture.within(player, entity, state.position(), settings.maxDistance())
                     ? Presence.PRESENT : Presence.OUT_OF_RANGE;
         } catch (RuntimeException | LinkageError failure) {
             return Presence.UNKNOWN;
@@ -576,35 +511,5 @@ public final class PaperPlayerDialogue implements PlayerDialoguePort, AutoClosea
     @Override
     public void close() {
         closed = true;
-    }
-
-    private static boolean within(Player player, Entity entity, WorldPosition position, double blocks) {
-        Location location = player.getLocation();
-        if (!position.worldId().equals(player.getWorld().getUID())
-                || !position.worldId().equals(entity.getWorld().getUID())) {
-            return false;
-        }
-        double x = position.x() - location.getX();
-        double y = position.y() - location.getY();
-        double z = position.z() - location.getZ();
-        double squared = x * x + y * y + z * z;
-        return Double.isFinite(squared) && squared <= blocks * blocks;
-    }
-
-    /** Core's visual verdict replaces Paper's ray trace so dialogue sees what the body sees. */
-    private boolean residentSees(ActorId actorId, Player player) {
-        Location eyes = player.getEyeLocation();
-        ApiResult<SightLine> sight = core.perception().sightLine(actorId, new WorldPosition(
-                player.getWorld().getUID(), player.getWorld().getKey().asString(),
-                eyes.getX(), eyes.getY(), eyes.getZ(), eyes.getYaw(), eyes.getPitch()));
-        return sight != null && sight.succeeded() && sight.value().orElseThrow().clear();
-    }
-
-    private static boolean liveLifecycle(ActorLifecycleState lifecycle) {
-        return lifecycle == ActorLifecycleState.ACTIVE || lifecycle == ActorLifecycleState.HELD;
-    }
-
-    private static <T> ApiResult<T> unavailable(String code) {
-        return ApiResult.failure(ApiOutcome.UNAVAILABLE, code, "Player dialogue is unavailable.");
     }
 }

@@ -8,12 +8,16 @@ import ai.epic.minds.core.ActorContextReader;
 import ai.epic.minds.llm.LanguageModel;
 import ai.epic.minds.llm.LanguageModelRequest;
 import ai.epic.minds.llm.LanguageModelResult;
+import ai.epic.minds.llm.LanguageModelState;
 import ai.epic.minds.memory.ActorMemoryEntry;
 import ai.epic.minds.memory.DurableActorMemory;
 import ai.epic.minds.memory.ActorMemoryBindings.Binding;
 import ai.epic.minds.memory.ActorMemorySource;
+import ai.epic.minds.memory.MemoryStorageState;
 import ai.epic.minds.memory.MemoryWriteResult;
 import ai.epic.minds.runtime.budget.InferenceBudget;
+import ai.epic.minds.runtime.budget.SpendRefusal;
+import ai.epic.minds.runtime.budget.SpendReport;
 import ai.epic.minds.runtime.dialogue.ObservedBodyContext;
 import ai.epic.minds.runtime.dialogue.PlayerDialogueGrounding;
 import ai.epic.minds.runtime.dialogue.PlayerDialoguePrompt;
@@ -95,7 +99,9 @@ import java.util.function.Function;
  * every owner has been given its cleanup opportunity; cancelling a returned future does not cancel
  * cleanup or hide its outcome from later callers.
  * This service owns provider and memory lifecycles, delegating their executors/transports to
- * those owners. It logs no raw context and never manages a model process.
+ * those owners. It logs no raw context and never manages a model process. {@link #state} gathers
+ * what the two and this service's own bound report of themselves, and {@link #spendReport} and
+ * {@link #explainSpend} are the budget's answers; none of them sends, changes or logs anything.
  *
  * <p>Memory futures normally complete on the storage worker, while immediate failures may complete
  * on the caller's thread. Dispatch further service admission and live Paper access back to the
@@ -290,6 +296,44 @@ public final class ActorMindService implements AutoCloseable {
     /** Spend against the caps as plain operator lines, with the named player's own line when one is given. */
     public List<String> describeSpend(Optional<UUID> player) {
         return budget.describe(Objects.requireNonNull(player, "player"));
+    }
+
+    /** The figures {@link #describeSpend} words, for a caller that wants them as numbers. Changes and logs nothing. */
+    public SpendReport spendReport(Optional<UUID> player) {
+        return budget.report(Objects.requireNonNull(player, "player"));
+    }
+
+    /** As {@link #spendRefusal}, with the rule that refuses, what it saw and when it clears. Changes and logs nothing. */
+    public Optional<SpendRefusal> explainSpend(UUID playerId, UUID actorId) {
+        return budget.explain(Optional.of(Objects.requireNonNull(playerId, "playerId")),
+                Objects.requireNonNull(actorId, "actorId"));
+    }
+
+    /**
+     * What this service and the owners under it are doing at one moment.
+     *
+     * @param pendingRequests model requests out or dropped and still running, bound and detached together
+     * @param maxPendingRequests the most of them; a further request is refused before it reaches a provider
+     * @param models each configured model's own state ({@link LanguageModel#states}); empty without a provider
+     * @param storage the memory storage worker's state
+     */
+    public record State(int pendingRequests, int maxPendingRequests, boolean closed, List<LanguageModelState> models,
+                        MemoryStorageState storage) {
+        public State {
+            models = List.copyOf(models);
+            Objects.requireNonNull(storage, "storage");
+        }
+    }
+
+    /** What is under way now, from the owners' own records: no provider and no database is asked. Any thread. */
+    public State state() {
+        int requests;
+        boolean ended;
+        synchronized (this) {
+            requests = outstanding();
+            ended = closed;
+        }
+        return new State(requests, maxPendingRequests, ended, model.states(), memory.state());
     }
 
     /** Fits immutable dialogue sources after fresh live reads, then uses the shared generation lifecycle. */
@@ -585,7 +629,12 @@ public final class ActorMindService implements AutoCloseable {
      * provider has not ended included. Caller holds this service's monitor.
      */
     boolean atCapacity() {
-        return pending.size() + detached.outstanding() >= maxPendingRequests;
+        return outstanding() >= maxPendingRequests;
+    }
+
+    /** Requests a provider still has, bound and detached together. Caller holds this service's monitor. */
+    private int outstanding() {
+        return pending.size() + detached.outstanding();
     }
 
     private void complete(PendingGeneration admitted, LanguageModelResult result, Throwable failure) {

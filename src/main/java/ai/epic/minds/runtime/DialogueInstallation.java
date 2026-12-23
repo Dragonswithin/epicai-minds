@@ -27,6 +27,7 @@ import ai.epic.minds.runtime.dialogue.PaperTalkGestures;
 import ai.epic.minds.runtime.dialogue.PersonaSettings;
 import ai.epic.minds.runtime.dialogue.PlayerDialogueService;
 import ai.epic.minds.runtime.dialogue.PlayerDialogueSettings;
+import ai.epic.minds.runtime.dialogue.ReplyDiagnosis;
 import ai.epic.minds.runtime.dialogue.ResidentActionPort;
 import ai.epic.minds.runtime.dialogue.ResidentHoldPort;
 import ai.epic.minds.runtime.dialogue.ResidentRelationsPort;
@@ -41,6 +42,7 @@ import ai.epic.minds.runtime.dialogue.VillageKnowledge;
 import ai.epic.minds.runtime.dialogue.VillageNamePort;
 import ai.epic.minds.runtime.dialogue.VillageNameSettings;
 import ai.epic.minds.runtime.dialogue.VillageNames;
+import ai.epic.minds.runtime.dialogue.VillageRenaming;
 import ai.epic.minds.runtime.dialogue.VillagePlacesPort;
 import ai.epic.minds.runtime.music.NavidromeMusic;
 import ai.epic.minds.runtime.village.PaperVillageAudience;
@@ -118,6 +120,11 @@ import org.bukkit.scheduler.BukkitTask;
  * simply empty, and the owner that wanted it does without. So this class needs no optional
  * Villagers type.
  *
+ * <p>{@link #replies} lends the AI tools the owner that explains a missing reply
+ * ({@link ReplyDiagnosis}), which reads the owners composed here and changes none of them, and
+ * {@link #villageRenaming} the owner of a village's name at somebody's word, which
+ * {@code /minds village} uses too.
+ *
  * <p>With {@code personas.sync-relations} on, {@link ResidentRelationsSync#sync} runs every
  * {@link #RELATIONS_PERIOD_TICKS} on the server thread, whether or not dialogue is enabled, and
  * hands Villagers residents' friends and pastimes through {@link ResidentRelationsPort}.
@@ -165,6 +172,8 @@ public final class DialogueInstallation implements AutoCloseable {
     private PaperTalkGestures talkGestures;
     private MindsOperatorCommand operatorCommand;
     private PlayerDialogueService dialogueService;
+    private ReplyDiagnosis replies;
+    private VillageRenaming villageRenaming;
     private ConversationJournal journal;
     private VillageTalk villageTalk;
     private BukkitTask conversationSweeps;
@@ -269,8 +278,9 @@ public final class DialogueInstallation implements AutoCloseable {
                     () -> villagers(plugin, ResidentActionPort.class));
             made.talkGestures = talkGestures;
             VillageNames names = villageNames(plugin, detached, dispatch, settings, log);
+            made.villageRenaming = new VillageRenaming(() -> villagers(plugin, VillageNamePort.class), names, log);
             made.operatorCommand = new MindsOperatorCommand(plugin, talkGestures::aimedResident, residentByEntity,
-                    minds::describeSpend, dialogue.maxDistance(), () -> villagers(plugin, VillageNamePort.class), names,
+                    minds::describeSpend, dialogue.maxDistance(), made.villageRenaming,
                     new ResidentStrangers((characterId, playerId) -> detached.recallCharacter(characterId,
                             TurnMemories.CANDIDATES, Set.of(playerId)).thenApply(recalled -> recalled.stream()
                             .anyMatch(memory -> memory.counterpart().filter(playerId::equals).isPresent())), dispatch),
@@ -318,6 +328,8 @@ public final class DialogueInstallation implements AutoCloseable {
                             dialogue.gossipEnabled(), talkEconomy::tariff, villageNews,
                             dialogue.appointmentsEnabled() && dialogue.actionsEnabled(), log), log);
             made.dialogueService = dialogueService;
+            made.replies = ReplyDiagnosis.of(dialogueService, minds, dialogue, playerDialogue, residentByActor,
+                    residentByEntity, talkGestures);
             if (dialogue.enabled()) {
                 log.accept(prewarmLine(settings));
                 if (prewarmable(settings)) {
@@ -426,6 +438,16 @@ public final class DialogueInstallation implements AutoCloseable {
         if (words != null) {
             words.witnessed(actorId, playerId, struck);
         }
+    }
+
+    /** The owner that explains why a player gets no reply; empty once this is closed. Server thread. */
+    public Optional<ReplyDiagnosis> replies() {
+        return Optional.ofNullable(replies);
+    }
+
+    /** The owner that names a village at somebody's word; empty once this is closed. Server thread. */
+    public Optional<VillageRenaming> villageRenaming() {
+        return Optional.ofNullable(villageRenaming);
     }
 
     /** The online players who hold the talk permission: the only ones a resident may speak first to. Server thread. */
@@ -577,6 +599,8 @@ public final class DialogueInstallation implements AutoCloseable {
         operatorCommand = null;
         playerDialogue = null;
         dialogueService = null;
+        replies = null;
+        villageRenaming = null;
         Throwable failure = null;
         for (AutoCloseable owner : owners) {
             if (owner == null) {

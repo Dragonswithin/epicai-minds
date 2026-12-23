@@ -20,6 +20,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,7 +28,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Offline persistence-lifecycle tests with a shared fake durable store and latch-controlled I/O.
- * Proves restart/identity behavior, bounded admission, stale work and cleanup without opening
+ * Proves restart/identity behavior, bounded admission, stale work, the reported state and cleanup without opening
  * PostgreSQL, starting Paper, or invoking any model. JDBC SQL is verified in repository tests.
  */
 final class DurableActorMemoryTest {
@@ -284,6 +285,36 @@ final class DurableActorMemoryTest {
             repository.proceed.countDown();
             memory.closeAsync().get(5, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void itsStateCountsTheWorkAndTellsADatabaseFailureFromEverythingElse() throws Exception {
+        Repository repository = blockedRepository();
+        Instant now = Instant.parse("2026-11-17T08:00:00Z");
+        DurableActorMemory memory = new DurableActorMemory(repository, 8, 4, 1, Clock.fixed(now, java.time.ZoneOffset.UTC));
+        assertEquals(new MemoryStorageState(0, 1, false, Optional.empty(), Optional.empty()), memory.state());
+        assertEquals(0, repository.calls.get(), "reading the state asks nothing of the database");
+        CompletableFuture<List<ActorMemoryEntry>> running = memory.recallCharacter(UUID.randomUUID(), 4, Set.of());
+        await(repository.entered);
+        assertEquals(1, memory.state().pending());
+        assertInstanceOf(RejectedExecutionException.class,
+                assertThrows(ExecutionException.class, () -> memory.runOnStorage(() -> 1).get()).getCause());
+        repository.proceed.countDown();
+        running.get(5, TimeUnit.SECONDS);
+        assertThrows(ExecutionException.class, () -> memory.runOnStorage(() -> {
+            throw new IllegalArgumentException("A page holds 1..100 entries.");
+        }).get(5, TimeUnit.SECONDS));
+        assertEquals(new MemoryStorageState(0, 1, false, Optional.empty(), Optional.of(now)), memory.state(),
+                "neither work turned away nor a refused value is a failure of the database");
+
+        repository.failure = new SQLException("Connection to 192.0.2.7:5432 refused", "08001");
+        assertThrows(ExecutionException.class,
+                () -> memory.recallCharacter(UUID.randomUUID(), 4, Set.of()).get(5, TimeUnit.SECONDS));
+        assertEquals(Optional.of(new MemoryStorageState.Failure("SQLException, SQLSTATE 08001", now)), memory.state().lastFailure());
+        assertTrue(memory.state().failing());
+        assertFalse(memory.state().toString().contains("192.0.2.7"));
+        memory.closeAsync().get(5, TimeUnit.SECONDS);
+        assertTrue(memory.state().closed());
     }
 
     private static DurableActorMemory memory(Repository repository, int capacity) {

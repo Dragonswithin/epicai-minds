@@ -304,10 +304,9 @@ final class MindsOperatorCommandTest {
     private MindsOperatorCommand villageCommand(Villages owner) {
         when(world.getUID()).thenReturn(UUID.randomUUID());
         when(player.getLocation()).thenReturn(new Location(world, 0.5, 64, 0.5));
-        when(plugin.getLogger()).thenReturn(logger);
         return new MindsOperatorCommand(plugin, ignored -> aimed.get(),
                 id -> ApiResult.failure(ApiOutcome.NOT_FOUND, "not_resident", "none"), subject -> List.of(), 6.5,
-                () -> Optional.of(owner), VillageNames.none());
+                new VillageRenaming(() -> Optional.of(owner), VillageNames.none(), logger::info));
     }
 
     /** One village, "north", beside another called Dry Creek. */

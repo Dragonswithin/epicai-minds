@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -24,7 +23,8 @@ import java.util.UUID;
  * already spent and everything still reserved, and that scope has requests left in the last minute. An
  * admitted request holds its estimate until {@link #settle} replaces it with the real cost, so
  * concurrent requests cannot together overshoot a cap. A refusal names the first cap that failed
- * as {@code spend_<scope>_<rate|day|month>}, the player's before the actor's before the server's.
+ * as {@code spend_<scope>_<rate|day|month>}, the player's before the actor's before the server's,
+ * and {@link #explain} gives it with the value seen and when it clears ({@link SpendRefusal}).
  *
  * <p>Periods are UTC days and UTC calendar months. A request is charged to the periods current
  * when it settles; reservations carry across a period change. Rate limits count the requests
@@ -114,9 +114,21 @@ public final class SpendLedger {
     }
 
     /** Reports the cap that would refuse a request of this estimate now, without holding anything. */
-    public synchronized Optional<String> refusal(Optional<UUID> player, UUID actor, long estimateNanoUsd, Instant now) {
+    public Optional<String> refusal(Optional<UUID> player, UUID actor, long estimateNanoUsd, Instant now) {
+        return explain(player, actor, estimateNanoUsd, now).map(SpendRefusal::code);
+    }
+
+    /** As {@link #refusal}, with what the cap saw, what it allows and when it clears. */
+    public synchronized Optional<SpendRefusal> explain(Optional<UUID> player, UUID actor, long estimateNanoUsd, Instant now) {
         roll(now);
         return Optional.ofNullable(refusalOf(keys(player, actor), estimateNanoUsd, now));
+    }
+
+    /** When a scope that has used up this many requests a minute, or more, is next below that number. */
+    synchronized Instant belowRateAt(Scope scope, UUID id, int perMinute, Instant now) {
+        roll(now);
+        Account account = accounts.get(new Key(scope, id));
+        return account == null ? now : account.belowRateAt(perMinute, now);
     }
 
     /**
@@ -134,9 +146,9 @@ public final class SpendLedger {
         }
         roll(now);
         List<Key> keys = keys(player, actor);
-        String refusal = refusalOf(keys, estimateNanoUsd, now);
+        SpendRefusal refusal = refusalOf(keys, estimateNanoUsd, now);
         if (refusal != null) {
-            return new Reservation(List.of(), estimateNanoUsd, refusal);
+            return new Reservation(List.of(), estimateNanoUsd, refusal.code());
         }
         long nowMillis = now.toEpochMilli();
         for (Key key : keys) {
@@ -199,7 +211,7 @@ public final class SpendLedger {
                 .limit(Math.max(0, limit)).toList();
     }
 
-    private String refusalOf(List<Key> keys, long estimate, Instant now) {
+    private SpendRefusal refusalOf(List<Key> keys, long estimate, Instant now) {
         long nowMillis = now.toEpochMilli();
         for (Key key : keys) {
             SpendLimits.Limit limit = limits.limit(key.scope);
@@ -209,13 +221,14 @@ public final class SpendLedger {
             long reserved = account == null ? 0 : account.reserved;
             int lastMinute = account == null ? 0 : account.admitted(nowMillis).size();
             if (lastMinute >= limit.requestsPerMinute()) {
-                return code(key.scope, "rate");
+                return SpendRefusal.rate(key.scope, lastMinute, limit.requestsPerMinute(),
+                        account.belowRateAt(limit.requestsPerMinute(), now));
             }
             if (exceeds(spentDay, reserved, estimate, limit.dailyNanoUsd())) {
-                return code(key.scope, "day");
+                return SpendRefusal.day(key.scope, spentDay, reserved, estimate, limit.dailyNanoUsd(), now);
             }
             if (exceeds(spentMonth, reserved, estimate, limit.monthlyNanoUsd())) {
-                return code(key.scope, "month");
+                return SpendRefusal.month(key.scope, spentMonth, reserved, estimate, limit.monthlyNanoUsd(), now);
             }
         }
         return null;
@@ -224,10 +237,6 @@ public final class SpendLedger {
     private static boolean exceeds(long spent, long reserved, long estimate, long cap) {
         // Compared by subtraction so three large terms cannot overflow.
         return spent > cap || reserved > cap - spent || estimate > cap - spent - reserved;
-    }
-
-    private static String code(Scope scope, String cap) {
-        return "spend_" + scope.name().toLowerCase(Locale.ROOT) + "_" + cap;
     }
 
     private static List<Key> keys(Optional<UUID> player, UUID actor) {
@@ -296,6 +305,14 @@ public final class SpendLedger {
                 lastMinute.pollFirst();
             }
             return lastMinute;
+        }
+
+        /** When enough of the last minute's admissions have aged out to leave fewer than this many. */
+        private Instant belowRateAt(int perMinute, Instant now) {
+            java.util.ArrayDeque<Long> counted = admitted(now.toEpochMilli());
+            return counted.stream().skip(Math.max(0, counted.size() - perMinute)).findFirst()
+                    .filter(ignored -> counted.size() >= perMinute)
+                    .map(oldest -> Instant.ofEpochMilli(oldest + WINDOW_MILLIS)).orElse(now);
         }
 
         private Usage usage() {

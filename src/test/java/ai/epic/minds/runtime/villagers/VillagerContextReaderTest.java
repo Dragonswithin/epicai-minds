@@ -40,7 +40,8 @@ import org.junit.jupiter.api.Test;
  * model, database, or network is started. The tests verify EpicAI-Minds' consumer policy, not
  * the provider's resident or activity implementation. Entity lookups must agree with a fresh
  * actor roster capture; they never establish body liveness. Names, profession, and gender are
- * projected from each current profile without local inference or cached substitutions.
+ * projected from each current profile without local inference or cached substitutions. The roster
+ * lists recorded residents and says why it cannot.
  */
 final class VillagerContextReaderTest {
     private final EpicAiVillagersApi api = mock(EpicAiVillagersApi.class);
@@ -214,6 +215,28 @@ final class VillagerContextReaderTest {
         verify(residents).wishlist(actorId);
         verify(residents).policyActivity(actorId);
         verifyNoMoreInteractions(api, residents);
+    }
+
+    @Test
+    void theRosterNamesEveryRecordedResidentAndReadsNoActivity() {
+        when(residents.residents()).thenReturn(List.of(profile));
+
+        assertEquals(List.of(new RosterResident(characterId, actorId.value(), "Mara", "Stone Mason", "village-west")),
+                reader.roster().value().orElseThrow());
+        verify(residents).residents();
+        verifyNoMoreInteractions(residents);
+    }
+
+    @Test
+    void theRosterSaysWhyItNamesNobody() {
+        assertEquals("server_thread_required", new VillagerContextReader(api, () -> false, () -> true).roster().code());
+        assertEquals("villagers_service_unavailable", new VillagerContextReader(api, () -> true, () -> false).roster().code());
+        verifyNoInteractions(api, residents);
+        when(residents.residents()).thenThrow(new IllegalStateException("private roster detail"));
+        assertEquals("villagers_context_unavailable", reader.roster().code());
+        assertFalse(reader.roster().toString().contains("private roster detail"));
+        when(api.apiVersion()).thenReturn(new VillagersApiVersion(2, 20));
+        assertEquals("villagers_api_incompatible", reader.roster().code());
     }
 
     @Test

@@ -9,7 +9,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
 import org.bukkit.Server;
@@ -33,13 +32,10 @@ import org.bukkit.plugin.java.JavaPlugin;
  *
  * <p>{@code /minds village} is the operator's hand on a village's name, for the
  * village the calling player stands in: alone it says the name; {@code name <new name>} sets one
- * the operator typed, which must pass the same judgement as a name a model wrote
- * ({@link VillageNamePrompt#accepted}); and {@code rename} throws the name away, so that
- * {@link VillageNames} has a model write another, unlike the one thrown away, the next time
- * someone talks with one of the village's residents. It asks no model itself; the name is set
- * and cleared through {@link VillageNamePort}, and each change leaves one operator line,
- * {@code Village name: outcome=<set|cleared> code=operator village=<key> player=<uuid>}, ending
- * in {@code name=<the name>} when one was set.
+ * the operator typed; and {@code rename} throws the name away, so that a model writes another,
+ * unlike the one thrown away, the next time someone talks with one of the village's residents.
+ * {@link VillageRenaming} finds the village, judges a typed name, makes the change and logs it, for
+ * this command as for the AI tools; this class checks the permission and words the answer.
  *
  * <p>{@code /minds strangers [blocks]} lists the residents within {@link ResidentStrangers#RADIUS_BLOCKS}
  * of the calling player, or within the reach given, nearest first, that keep no memory of that player
@@ -60,8 +56,7 @@ public final class MindsOperatorCommand implements CommandExecutor, AutoCloseabl
     private final Function<UUID, ApiResult<VillagerMindContext>> byEntity;
     private final Function<Optional<UUID>, List<String>> usageLines;
     private final double reachBlocks;
-    private final Supplier<Optional<VillageNamePort>> villages;
-    private final VillageNames names;
+    private final VillageRenaming villages;
     private final ResidentStrangers strangers;
     private final StatedPriceProof priceProof;
     private PluginCommand command;
@@ -80,29 +75,26 @@ public final class MindsOperatorCommand implements CommandExecutor, AutoCloseabl
     public MindsOperatorCommand(JavaPlugin plugin, Function<Player, Optional<UUID>> aimedResident,
                                 Function<UUID, ApiResult<VillagerMindContext>> byEntity,
                                 Function<Optional<UUID>, List<String>> usageLines, double reachBlocks) {
-        this(plugin, aimedResident, byEntity, usageLines, reachBlocks, Optional::empty, VillageNames.none());
+        this(plugin, aimedResident, byEntity, usageLines, reachBlocks, VillageRenaming.none());
     }
 
     /** A command whose {@code /minds strangers} finds nobody a stranger. */
     public MindsOperatorCommand(JavaPlugin plugin, Function<Player, Optional<UUID>> aimedResident,
                                 Function<UUID, ApiResult<VillagerMindContext>> byEntity,
                                 Function<Optional<UUID>, List<String>> usageLines, double reachBlocks,
-                                Supplier<Optional<VillageNamePort>> villages, VillageNames names) {
-        this(plugin, aimedResident, byEntity, usageLines, reachBlocks, villages, names, ResidentStrangers.none(),
+                                VillageRenaming villages) {
+        this(plugin, aimedResident, byEntity, usageLines, reachBlocks, villages, ResidentStrangers.none(),
                 new StatedPriceProof(Optional::empty));
     }
 
     /**
-     * @param villages the village owner's naming port, resolved at each use; empty leaves
-     *     {@code /minds village} with nothing to describe
-     * @param names the owner that has villages named, told when an operator throws a name away
+     * @param villages the owner of a village's name at somebody's word, behind {@code /minds village}
      * @param strangers the owner that finds residents who have never met a player
      */
     public MindsOperatorCommand(JavaPlugin plugin, Function<Player, Optional<UUID>> aimedResident,
                                 Function<UUID, ApiResult<VillagerMindContext>> byEntity,
                                 Function<Optional<UUID>, List<String>> usageLines, double reachBlocks,
-                                Supplier<Optional<VillageNamePort>> villages, VillageNames names,
-                                ResidentStrangers strangers, StatedPriceProof priceProof) {
+                                VillageRenaming villages, ResidentStrangers strangers, StatedPriceProof priceProof) {
         this.strangers = Objects.requireNonNull(strangers, "strangers");
         this.priceProof = Objects.requireNonNull(priceProof, "priceProof");
         this.plugin = Objects.requireNonNull(plugin, "plugin");
@@ -113,7 +105,6 @@ public final class MindsOperatorCommand implements CommandExecutor, AutoCloseabl
         this.usageLines = Objects.requireNonNull(usageLines, "usageLines");
         this.reachBlocks = reachBlocks;
         this.villages = Objects.requireNonNull(villages, "villages");
-        this.names = Objects.requireNonNull(names, "names");
     }
 
     /** Installs once on the server thread. */
@@ -268,9 +259,8 @@ public final class MindsOperatorCommand implements CommandExecutor, AutoCloseabl
         }
         try {
             Location at = player.getLocation();
-            Optional<VillageNamePort> port = Objects.requireNonNull(villages.get(), "villages");
-            Optional<VillageNamePort.Standing> found = port.flatMap(owner ->
-                    owner.villageAt(at.getWorld().getUID(), at.getX(), at.getY(), at.getZ()));
+            Optional<VillageNamePort.Standing> found =
+                    villages.at(at.getWorld().getUID(), at.getX(), at.getY(), at.getZ());
             if (found.isEmpty()) {
                 status(player, "You are not standing in a village that can be named just now.");
                 return;
@@ -282,27 +272,20 @@ public final class MindsOperatorCommand implements CommandExecutor, AutoCloseabl
             } else if (arguments.length == 2 && arguments[1].equalsIgnoreCase("rename")) {
                 if (village.name().isEmpty()) {
                     status(player, "This village has no name to throw away.");
-                } else if (!port.orElseThrow().rename(village.villageKey(), Optional.empty())) {
+                } else if (!villages.clear(village, player.getUniqueId())) {
                     status(player, "The village's name could not be changed just now.");
                 } else {
-                    names.forget(village.villageKey(), village.name());
-                    report("cleared", village.villageKey(), player, "");
                     status(player, village.name().orElseThrow() + " is forgotten. This village is given a new name the "
                             + "next time someone talks with one of its residents.");
                 }
             } else if (arguments.length >= 3 && arguments[1].equalsIgnoreCase("name")) {
-                Optional<String> name = VillageNamePrompt.accepted(
-                        ai.epic.minds.runtime.text.PlayerText.filtered(String.join(" ", Arrays.copyOfRange(arguments, 2, arguments.length))),
-                        village.namesTaken());
+                Optional<String> name = villages.accepted(village,
+                        String.join(" ", Arrays.copyOfRange(arguments, 2, arguments.length)));
                 if (name.isEmpty()) {
-                    status(player, "That is not a name a village can carry: letters only, with single spaces, hyphens "
-                            + "or apostrophes, a capital to begin it, at most three words and 32 characters, and unlike "
-                            + "every other village's.");
-                } else if (!port.orElseThrow().rename(village.villageKey(), name)) {
+                    status(player, "That is not a name a village can carry: " + VillageNamePrompt.RULE + ".");
+                } else if (!villages.set(village, name.orElseThrow(), Optional.of(player.getUniqueId()))) {
                     status(player, "The village's name could not be changed just now.");
                 } else {
-                    names.forget(village.villageKey(), Optional.empty());
-                    report("set", village.villageKey(), player, " name=" + name.orElseThrow());
                     status(player, "This village is now called " + name.orElseThrow() + ".");
                 }
             } else {
@@ -311,11 +294,6 @@ public final class MindsOperatorCommand implements CommandExecutor, AutoCloseabl
         } catch (RuntimeException | LinkageError failure) {
             status(player, "The village's name is unavailable just now.");
         }
-    }
-
-    private void report(String outcome, String villageKey, Player player, String detail) {
-        plugin.getLogger().info("Village name: outcome=" + outcome + " code=operator village=" + villageKey + " player="
-                + player.getUniqueId() + detail);
     }
 
     /** Shows an operator the drawn nature of the resident under their crosshair. */

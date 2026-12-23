@@ -27,7 +27,8 @@ import java.util.regex.Pattern;
  * beginning with a capital, not a bare word for a settlement, not the name of the game, nothing
  * {@link ReplyGuard} refuses, and not a name another village has. A name is kept for good and
  * said by every resident of the village, so one that fails any of these is thrown away and asked
- * for again later, never mended. Pure: no state, no I/O.
+ * for again later, never mended. A name somebody typed passes the same judgement
+ * ({@link VillageRenaming}), and {@link #RULE} says it in words. Pure: no state, no I/O.
  */
 public final class VillageNamePrompt {
     /** Visible-output budget asked for a name, in tokens. */
@@ -36,6 +37,9 @@ public final class VillageNamePrompt {
     static final int MIN_CHARACTERS = 3;
     /** The most words a name has. */
     static final int MAX_WORDS = 3;
+    /** What {@link #accepted} asks of a name, in words for somebody who typed one that it refused. */
+    public static final String RULE = "letters only, with single spaces, hyphens or apostrophes, a capital to begin it, at "
+            + "most three words and 32 characters, and unlike every other village's";
     /** The rest of a word after its first run of letters: further runs joined by a hyphen or an apostrophe. */
     private static final String JOINED = "(?:['-][A-Za-z]+)*";
     private static final Pattern NAME = Pattern.compile(

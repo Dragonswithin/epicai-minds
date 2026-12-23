@@ -112,6 +112,40 @@ final class BoundedChatLanguageModelTest {
     }
 
     @Test
+    void itsStateShowsThePlacesTakenAndHowTheLatestRequestsEndedWithoutSendingOne() {
+        start(1, 1, 20, 5);
+        assertEquals(new LanguageModelState(0, 1, 0, 1, false, Optional.empty(), Optional.empty()), state());
+        dialogue("first");
+        scheduler.runImmediate();
+        summary("second");
+        assertUnavailable(dialogue("overflow"), "model_queue_full");
+        assertTrue(state().full());
+        assertEquals(1, state().waiting());
+        assertFalse(state().failing(), "a request turned away here says nothing of the provider");
+
+        transport.at(0).response.complete(new ChatTransport.Response(500, "application/json", "{}"));
+        scheduler.advance(Duration.ofSeconds(3));
+        assertEquals(Optional.of(new LanguageModelState.Failure("model_http_error", Duration.ofSeconds(3))),
+                state().lastFailure());
+        assertTrue(state().failing() && state().sinceLastAnswer().isEmpty());
+
+        scheduler.runImmediate();
+        transport.at(1).succeed();
+        scheduler.advance(Duration.ofSeconds(1));
+        assertFalse(state().failing(), "a usable reply came after the failure");
+        assertEquals(Optional.of(Duration.ofSeconds(1)), state().sinceLastAnswer());
+        assertEquals(List.of("first", "second"), transport.names());
+        model.close();
+        assertTrue(state().closed());
+    }
+
+    private LanguageModelState state() {
+        List<LanguageModelState> states = model.states();
+        assertEquals(1, states.size());
+        return states.getFirst();
+    }
+
+    @Test
     void aCachePrewarmThatReachedTheModelIsNotReportedAsAFailureAndRearmsTheReporter() {
         dialogue("failing");
         scheduler.runImmediate();

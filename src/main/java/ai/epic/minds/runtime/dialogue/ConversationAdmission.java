@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -23,8 +24,12 @@ import java.util.function.Supplier;
  * Every refusal is a stable {@code dialogue_} or {@code spend_} code.
  *
  * <p>It owns no state: the session and gathering maps are {@link PlayerDialogueService}'s, passed in
- * by reference, and every call runs under that service's monitor on the server thread. A binding or
+ * by reference, and {@link #admit} runs under that service's monitor on the server thread. A binding or
  * hold taken for a conversation that is then refused is released here before returning.
+ *
+ * <p>{@link #talks} and {@link #room} read the same books for {@link ReplyDiagnosis} and take the
+ * monitor themselves; they ask nobody and change nothing. {@link #noRoom} is the one rule for room,
+ * so what an explanation says of it is what an admission does.
  */
 final class ConversationAdmission {
     /** A session, or the reason there is none. */
@@ -42,10 +47,12 @@ final class ConversationAdmission {
     private final Map<UUID, DialogueSession> sessions;
     private final Map<UUID, Gathering> actors;
     private final Supplier<EncounterConversations> encounters;
+    private final IntSupplier pendingTurns;
 
+    /** @param pendingTurns the service's count of turns under way, read under its monitor */
     ConversationAdmission(PlayerDialogueService service, ActorMindService minds, DialogueEvidence evidence,
             ConversationHolds holds, PlayerDialogueSettings settings, Map<UUID, DialogueSession> sessions,
-            Map<UUID, Gathering> actors, Supplier<EncounterConversations> encounters) {
+            Map<UUID, Gathering> actors, Supplier<EncounterConversations> encounters, IntSupplier pendingTurns) {
         this.service = Objects.requireNonNull(service, "service");
         this.minds = Objects.requireNonNull(minds, "minds");
         this.evidence = Objects.requireNonNull(evidence, "evidence");
@@ -54,6 +61,58 @@ final class ConversationAdmission {
         this.sessions = Objects.requireNonNull(sessions, "sessions");
         this.actors = Objects.requireNonNull(actors, "actors");
         this.encounters = Objects.requireNonNull(encounters, "encounters");
+        this.pendingTurns = Objects.requireNonNull(pendingTurns, "pendingTurns");
+    }
+
+    /** How many players are in conversations on the server, and how many turns are under way. */
+    record Talks(int open, int pendingTurns) {
+    }
+
+    Talks talks() {
+        synchronized (service) {
+            return new Talks(sessions.size(), pendingTurns.getAsInt());
+        }
+    }
+
+    /**
+     * What the books say of a further line from a player to a resident.
+     *
+     * @param withResident how many players are in conversation with the resident
+     * @param open whether this player has opened a conversation with it, so that their chat reaches it
+     * @param awaiting whether an earlier line of this player's is still being answered, by any resident
+     * @param refusal why a new conversation would find no room; empty when it would, or when they talk already
+     */
+    record Room(int withResident, boolean open, boolean awaiting, Optional<String> refusal) {
+    }
+
+    Room room(UUID playerId, UUID actorId, UUID characterId) {
+        synchronized (service) {
+            DialogueSession own = sessions.get(playerId);
+            boolean together = own != null && own.target.actorId().equals(actorId);
+            Gathering gathering = actors.get(actorId);
+            // A conversation with somebody else is retired before a new one is counted.
+            int others = sessions.size() - (own == null ? 0 : 1);
+            return new Room(gathering == null ? 0 : gathering.members.size(), together && own.explicitlyOpened,
+                    own != null && own.pending != null,
+                    together ? Optional.empty() : noRoom(actorId, characterId, others));
+        }
+    }
+
+    /**
+     * Why a new conversation with this character finds no room; empty when it does.
+     *
+     * @param open how many conversations stay open beside the new one
+     */
+    private Optional<String> noRoom(UUID actorId, UUID characterId, int open) {
+        Gathering gathering = actors.get(actorId);
+        if (gathering != null && (gathering.members.size() >= settings.maxPlayersPerResident()
+                || !characterId.equals(gathering.binding.memoryIdentity()))) {
+            return Optional.of("dialogue_actor_in_use");
+        }
+        if (gathering != null && gathering.ending != null) {
+            return Optional.of("dialogue_resident_leaving"); // It is taking its leave (ResidentFarewell).
+        }
+        return open >= settings.maxSessions() ? Optional.of("dialogue_session_capacity") : Optional.empty();
     }
 
     /**
@@ -99,17 +158,11 @@ final class ConversationAdmission {
             session = null;
         }
         if (session == null) {
+            Optional<String> noRoom = noRoom(target.actorId(), target.characterId(), sessions.size());
+            if (noRoom.isPresent()) {
+                return Admission.refused(noRoom.orElseThrow());
+            }
             Gathering gathering = actors.get(target.actorId());
-            if (gathering != null && (gathering.members.size() >= settings.maxPlayersPerResident()
-                    || !target.characterId().equals(gathering.binding.memoryIdentity()))) {
-                return Admission.refused("dialogue_actor_in_use");
-            }
-            if (gathering != null && gathering.ending != null) {
-                return Admission.refused("dialogue_resident_leaving"); // It is taking its leave (ResidentFarewell).
-            }
-            if (sessions.size() >= settings.maxSessions()) {
-                return Admission.refused("dialogue_session_capacity");
-            }
             EncounterConversations.Membership joined = null;
             if (meeting.isPresent() && gathering != null && gathering.members.stream().anyMatch(member -> member.encounter == null)) {
                 return Admission.refused("dialogue_actor_in_use");

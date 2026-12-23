@@ -48,6 +48,10 @@ import java.util.logging.Logger;
  * apply the steps between (a thinned memory, a smaller prompt) by asking {@link #step}. The hard
  * caps stay underneath as the backstop, and {@link #describe} adds a {@code Pacing:} line.
  *
+ * <p>{@link #report} and {@link #explain} answer what was spent and why a player's line would be
+ * refused without changing, reserving or logging anything; {@link #describe} and {@link #refusal}
+ * are the same answers for callers whose question also logs a change of the pacing step.
+ *
  * <p>Caps are enforced from memory. Settled increments are merged and handed to the supplied saver
  * one batch at a time; a failed save keeps its amounts, logs once and is retried with the next
  * settlement, so storage can delay but never loosen a cap. {@link #flush} saves what is pending
@@ -64,7 +68,8 @@ public final class InferenceBudget {
     private static final int RESERVED_OVERHEAD_TOKENS = 512;
     /** Advisory wire bytes assumed by {@link #refusal}; actual admission always encodes the full request. */
     private static final int TYPICAL_PROMPT_BYTES = 4_096;
-    private static final double NANO_USD_PER_USD = 1_000_000_000.0;
+    /** How many of the month's largest spenders a report names, players and actors each. */
+    private static final int TOP_SPENDERS = 5;
 
     private final SpendLimits limits;
     private final SpendPacing.Settings pacing;
@@ -175,12 +180,18 @@ public final class InferenceBudget {
      * @return the refusal code, or empty when a request would currently be admitted
      */
     public Optional<String> refusal(Optional<UUID> player, UUID actor) {
-        Optional<String> paced = paced(player, LanguageModelRequest.Intent.DIALOGUE, false);
-        if (paced.isPresent()) {
-            return paced;
-        }
-        return ledger.refusal(player, actor, estimate(playerTurnRate, LanguageModelRequest.Intent.DIALOGUE, false, TYPICAL_PROMPT_BYTES),
-                clock.instant());
+        step(player); // Logs a change of the server's step, as every request does.
+        return explain(player, actor).map(SpendRefusal::code);
+    }
+
+    /**
+     * As {@link #refusal}, with the rule that refuses, what it saw and when it clears. It changes and
+     * logs nothing, so it may be asked at any time.
+     */
+    public Optional<SpendRefusal> explain(Optional<UUID> player, UUID actor) {
+        Instant now = clock.instant();
+        return paced(player, LanguageModelRequest.Intent.DIALOGUE, false, now).or(() -> ledger.explain(player, actor,
+                estimate(playerTurnRate, LanguageModelRequest.Intent.DIALOGUE, false, TYPICAL_PROMPT_BYTES), now));
     }
 
     /**
@@ -208,7 +219,8 @@ public final class InferenceBudget {
      */
     public Admission admit(Optional<UUID> player, UUID actor, LanguageModelRequest request) {
         Objects.requireNonNull(request, "request");
-        Optional<String> paced = paced(player, request.intent(), request.prewarm());
+        step(player); // Logs a change of the server's step.
+        Optional<String> paced = paced(player, request.intent(), request.prewarm(), clock.instant()).map(SpendRefusal::code);
         if (paced.isPresent()) {
             logRefusal(paced.orElseThrow(), player, actor);
             return new Admission(player, actor, request, pricing, SpendLedger.Reservation.refused(paced.orElseThrow()));
@@ -243,51 +255,74 @@ public final class InferenceBudget {
             return 0;
         }
         Instant now = clock.instant();
-        SpendLedger.Usage server = ledger.usage(Scope.SERVER, SpendTotal.SERVER_ID, now);
-        long allowance = SpendPacing.allowance(pacing, server.spentMonthNanoUsd() - server.spentDayNanoUsd(),
-                java.time.LocalDate.ofInstant(now, java.time.ZoneOffset.UTC));
-        double pace = SpendPacing.pace(server.spentDayNanoUsd(), allowance, now);
-        int serverStep = SpendPacing.serverStep(pacing, server.spentDayNanoUsd(), allowance, pace);
-        lastTurn.values().removeIf(at -> at.isBefore(now.minusSeconds(pacing.activeMinutes() * 60L)));
-        int active = lastTurn.size();
+        lastTurn.values().removeIf(at -> at.isBefore(activeSince(now)));
+        SpendReport.Pace server = pace(now);
         boolean changed;
         synchronized (this) {
-            changed = serverStep != loggedStep;
-            loggedStep = serverStep;
+            changed = server.step() != loggedStep;
+            loggedStep = server.step();
         }
         if (changed) {
-            logger.info("Spend pacing: step=" + serverStep + " pace=" + String.format(Locale.ROOT, "%.2f", pace)
-                    + " allowance_usd=" + usd(allowance) + " spent_today_usd=" + usd(server.spentDayNanoUsd())
-                    + " active=" + active);
+            logger.info("Spend pacing: step=" + server.step() + " pace=" + String.format(Locale.ROOT, "%.2f", server.pace())
+                    + " allowance_usd=" + usd(server.allowanceNanoUsd()) + " spent_today_usd=" + usd(server.spentTodayNanoUsd())
+                    + " active=" + server.activePlayers());
         }
-        return player.map(id -> SpendPacing.playerStep(serverStep,
-                ledger.usage(Scope.PLAYER, id, now).spentDayNanoUsd(), allowance, Math.max(1, active)))
-                .orElse(serverStep);
+        return stepOf(player, server, now);
+    }
+
+    /** Where the server's pacing stands now, read without pruning or logging. */
+    private SpendReport.Pace pace(Instant now) {
+        SpendLedger.Usage server = ledger.usage(Scope.SERVER, SpendTotal.SERVER_ID, now);
+        java.time.LocalDate today = java.time.LocalDate.ofInstant(now, java.time.ZoneOffset.UTC);
+        long spentToday = server.spentDayNanoUsd();
+        long allowance = SpendPacing.allowance(pacing, server.spentMonthNanoUsd() - spentToday, today);
+        double pace = SpendPacing.pace(spentToday, allowance, now);
+        long perDay = pace > 0 ? Math.round(allowance * pace) : allowance;
+        int daysLeft = today.lengthOfMonth() - today.getDayOfMonth();
+        int active = (int) lastTurn.values().stream().filter(at -> !at.isBefore(activeSince(now))).count();
+        return new SpendReport.Pace(pacing.monthlyNanoUsd() - pacing.evaluationNanoUsd(), server.spentMonthNanoUsd(),
+                spentToday, allowance, pace, SpendPacing.serverStep(pacing, spentToday, allowance, pace), active,
+                server.spentMonthNanoUsd() + Math.max(0, perDay - spentToday) + perDay * daysLeft);
+    }
+
+    private Instant activeSince(Instant now) {
+        return now.minusSeconds(pacing.activeMinutes() * 60L);
+    }
+
+    /** The named player's step, or the server's when none is named. */
+    private int stepOf(Optional<UUID> player, SpendReport.Pace server, Instant now) {
+        return player.map(id -> SpendPacing.playerStep(server.step(), ledger.usage(Scope.PLAYER, id, now).spentDayNanoUsd(),
+                server.allowanceNanoUsd(), Math.max(1, server.activePlayers()))).orElse(server.step());
     }
 
     /**
      * The pacing refusal for a request of this intent now, or empty: a request no player's line
      * asked for, a cache pre-warm included, from step 1, a player's request from step 5 as the resident tired of talking, and a
-     * player's request past half their per-minute cap from step 4.
+     * player's request past half their per-minute cap from step 4. Logs nothing.
      */
-    private Optional<String> paced(Optional<UUID> player, LanguageModelRequest.Intent intent, boolean prewarm) {
+    private Optional<SpendRefusal> paced(Optional<UUID> player, LanguageModelRequest.Intent intent, boolean prewarm,
+                                         Instant now) {
         if (!pacing.enabled()) {
             return Optional.empty();
         }
-        int step = step(player);
+        SpendReport.Pace server = pace(now);
+        int step = stepOf(player, server, now);
         boolean unasked = prewarm || intent == LanguageModelRequest.Intent.RESIDENT_EXCHANGE
                 || intent == LanguageModelRequest.Intent.PERSONA || intent == LanguageModelRequest.Intent.VILLAGE_NAME;
         if (unasked && step >= SpendPacing.UNASKED) {
-            return Optional.of("spend_pace_unasked");
+            return Optional.of(SpendRefusal.unasked(server, step, now));
         }
-        if (player.isPresent() && step >= SpendPacing.REFUSE) {
-            return Optional.of("spend_pace_tired");
+        if (player.isEmpty() || step < SpendPacing.RATE) {
+            return Optional.empty();
         }
-        if (player.isPresent() && step >= SpendPacing.RATE && ledger.requestsLastMinute(Scope.PLAYER,
-                player.orElseThrow(), clock.instant()) >= Math.max(1, limits.player().requestsPerMinute() / 2)) {
-            return Optional.of("spend_pace_rate");
+        UUID id = player.orElseThrow();
+        if (step >= SpendPacing.REFUSE) {
+            return Optional.of(SpendRefusal.tired(server, step, ledger.usage(Scope.PLAYER, id, now).spentDayNanoUsd(), now));
         }
-        return Optional.empty();
+        int half = Math.max(1, limits.player().requestsPerMinute() / 2);
+        int lastMinute = ledger.requestsLastMinute(Scope.PLAYER, id, now);
+        return lastMinute < half ? Optional.empty() : Optional.of(SpendRefusal.slowed(server, step, lastMinute, half,
+                ledger.belowRateAt(Scope.PLAYER, id, half, now)));
     }
 
     private long estimate(Rate rate, LanguageModelRequest.Intent intent, boolean prewarm, long wireBytes) {
@@ -387,49 +422,25 @@ public final class InferenceBudget {
 
     /** Lines describing spend against the caps, for an operator; a player's own lines when one is named. */
     public List<String> describe(Optional<UUID> player) {
+        step(Optional.empty()); // An operator's question logs a change of the server's step, as a request does.
+        return report(player).lines();
+    }
+
+    /** What was spent against the caps now, with a player's own figures when one is named. Changes and logs nothing. */
+    public SpendReport report(Optional<UUID> player) {
         Instant now = clock.instant();
-        List<String> lines = new ArrayList<>();
-        lines.add(line("Server", limits.server(), ledger.usage(Scope.SERVER, SpendTotal.SERVER_ID, now)));
-        player.ifPresent(id -> lines.add(line("Player " + id, limits.player(), ledger.usage(Scope.PLAYER, id, now))));
-        for (Map.Entry<UUID, SpendLedger.Usage> top : ledger.top(Scope.PLAYER, 5, now)) {
-            lines.add(line("Top player " + top.getKey(), limits.player(), top.getValue()));
-        }
-        for (Map.Entry<UUID, SpendLedger.Usage> top : ledger.top(Scope.ACTOR, 5, now)) {
-            lines.add(line("Top actor " + top.getKey(), limits.actor(), top.getValue()));
-        }
-        pacingLine(now).ifPresent(lines::add);
-        return lines;
+        return new SpendReport(now, account(Scope.SERVER, SpendTotal.SERVER_ID, now),
+                player.map(id -> account(Scope.PLAYER, id, now)), top(Scope.PLAYER, now), top(Scope.ACTOR, now),
+                pacing.enabled() ? Optional.of(pace(now)) : Optional.empty());
     }
 
-    /**
-     * The pacing figures for an operator: the month's budget left, today's allowance, the pace, the
-     * step, who is active, the reserve held, and the month's projected end (spent so far plus the
-     * days left at today's rate so far, or at the allowance when today has spent nothing yet).
-     */
-    private Optional<String> pacingLine(Instant now) {
-        if (!pacing.enabled()) {
-            return Optional.of("Pacing: off (budget.pacing.enabled); only the hard caps apply");
-        }
-        SpendLedger.Usage server = ledger.usage(Scope.SERVER, SpendTotal.SERVER_ID, now);
-        java.time.LocalDate today = java.time.LocalDate.ofInstant(now, java.time.ZoneOffset.UTC);
-        long allowance = SpendPacing.allowance(pacing, server.spentMonthNanoUsd() - server.spentDayNanoUsd(), today);
-        double pace = SpendPacing.pace(server.spentDayNanoUsd(), allowance, now);
-        int step = step(Optional.empty());
-        long budget = pacing.monthlyNanoUsd() - pacing.evaluationNanoUsd();
-        int daysLeft = today.lengthOfMonth() - today.getDayOfMonth();
-        long perDay = pace > 0 ? Math.round(allowance * pace) : allowance;
-        long projected = server.spentMonthNanoUsd() + Math.max(0, perDay - server.spentDayNanoUsd()) + perDay * daysLeft;
-        return Optional.of("Pacing: $" + dollars(Math.max(0, budget - server.spentMonthNanoUsd()), 2) + " of $"
-                + dollars(budget, 2) + " left this month; today $" + dollars(server.spentDayNanoUsd(), 4) + " of $"
-                + dollars(allowance, 2) + " allowed, pace " + String.format(Locale.ROOT, "%.2f", pace) + ", step "
-                + step + " of " + SpendPacing.REFUSE + ", " + lastTurn.size() + " active; projected month end $"
-                + dollars(projected, 2));
+    private SpendReport.Account account(Scope scope, UUID id, Instant now) {
+        return new SpendReport.Account(id, limits.limit(scope), ledger.usage(scope, id, now),
+                ledger.requestsLastMinute(scope, id, now));
     }
 
-    private static String line(String label, SpendLimits.Limit limit, SpendLedger.Usage usage) {
-        return label + ": $" + dollars(usage.spentDayNanoUsd(), 4) + " of $" + dollars(limit.dailyNanoUsd(), 2)
-                + " today (" + usage.requestsDay() + " requests), $" + dollars(usage.spentMonthNanoUsd(), 4) + " of $"
-                + dollars(limit.monthlyNanoUsd(), 2) + " this month (" + usage.requestsMonth() + " requests)";
+    private List<SpendReport.Account> top(Scope scope, Instant now) {
+        return ledger.top(scope, TOP_SPENDERS, now).stream().map(spender -> account(scope, spender.getKey(), now)).toList();
     }
 
     /**
@@ -543,11 +554,7 @@ public final class InferenceBudget {
     }
 
     private static String usd(long nanoUsd) {
-        return dollars(nanoUsd, 6);
-    }
-
-    private static String dollars(long nanoUsd, int decimals) {
-        return String.format(Locale.ROOT, "%." + decimals + "f", nanoUsd / NANO_USD_PER_USD);
+        return SpendRefusal.dollars(nanoUsd, 6);
     }
 
     private record SpendKey(Scope scope, UUID id, SpendTotal.Period period, long periodStart) {

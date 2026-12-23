@@ -76,6 +76,29 @@ final class SpendLedgerTest {
     }
 
     @Test
+    void aRefusalNamesItsKeyWhatItSawAndWhenTimeAloneClearsIt() {
+        SpendLedger ledger = new SpendLedger(limits, List.of(
+                new SpendTotal(Scope.PLAYER, player, Period.DAY, SpendLedger.epochDay(NOON), 4 * CENT, 40),
+                new SpendTotal(Scope.PLAYER, player, Period.MONTH, SpendLedger.monthStart(NOON), 4 * CENT, 40)), NOON);
+        UUID other = UUID.randomUUID();
+        for (int turn = 0; turn < 3; turn++) {
+            ledger.reserve(Optional.of(other), UUID.randomUUID(), 1, NOON.plusSeconds(10L * turn));
+        }
+
+        assertEquals(new SpendRefusal("spend_player_day", "budget.player.daily-usd",
+                        "$0.0400 spent today and $0.0000 held for running requests; the next request may cost up to $0.0200",
+                        "$0.05 a day", Optional.of(Instant.parse("2026-11-10T00:00:00Z"))),
+                ledger.explain(Optional.of(player), actor, 2 * CENT, NOON).orElseThrow());
+        assertEquals(new SpendRefusal("spend_player_rate", "budget.player.requests-per-minute",
+                        "3 requests in the last 60 seconds", "3 requests in any 60 seconds", Optional.of(NOON.plusSeconds(60))),
+                ledger.explain(Optional.of(other), actor, 1, NOON.plusSeconds(30)).orElseThrow());
+        assertTrue(ledger.explain(Optional.of(other), actor, 1, NOON.plusSeconds(60)).isEmpty());
+        assertEquals(Optional.empty(), ledger.explain(Optional.of(player), actor, 6 * CENT, NOON).orElseThrow().clearsAt(),
+                "a request that may cost more than the whole cap never passes by waiting");
+        assertEquals(Optional.empty(), ledger.explain(Optional.of(player), actor, CENT, NOON));
+    }
+
+    @Test
     void aSettledRequestYieldsOneDayAndOneMonthIncrementForEveryScope() {
         SpendLedger ledger = new SpendLedger(limits, List.of(), NOON);
         SpendLedger.Reservation reservation = ledger.reserve(Optional.of(player), actor, 2 * CENT, NOON);

@@ -107,6 +107,12 @@ public final class JdbcCharacterMemoryRepository implements CharacterMemoryRepos
             + " AND newer.with_player=epicai_minds_character_memories.with_player"
             + " AND newer.topic=epicai_minds_character_memories.topic AND newer.source_kind<>'OBSERVED_EVENT'"
             + " AND newer.commit_order>epicai_minds_character_memories.commit_order)";
+    /**
+     * An entry {@link #makeRoom} keeps whatever its age: the newest of its counterpart under a topic
+     * of {@link #OUTLIVING}. {@link JdbcMemorySummary} marks and sorts entries by it.
+     */
+    static final String LASTING = Kept.TALK.condition + " AND with_player IS NOT NULL AND topic IN ('"
+            + String.join("', '", OUTLIVING) + "')" + LATEST_OF_TOPIC;
     private final AppointmentAuthority appointmentAuthority = new AppointmentAuthority();
     private final DataSource dataSource;
     private final Runnable closeDataSource;
@@ -422,20 +428,23 @@ public final class JdbcCharacterMemoryRepository implements CharacterMemoryRepos
 
     /**
      * The kinds a character's memories are kept and read by, each under its own bound.
-     * {@link #condition} is a fixed SQL condition over one memory row, never built from input.
+     * {@link #condition} is a fixed SQL condition over one memory row, never built from input;
+     * {@link JdbcMemorySummary} counts by the same ones and names them by {@link #kind}.
      */
-    private enum Kept {
+    enum Kept {
         /** What was said to the character, or by it: a conversation's memories, opinions and names. */
-        TALK("source_kind <> 'OBSERVED_EVENT'"),
+        TALK("source_kind <> 'OBSERVED_EVENT'", CharacterMemorySummary.Kind.TALK),
         /** What a player did to it or with it: an event stored with that player. */
-        DEED("source_kind = 'OBSERVED_EVENT' AND with_player IS NOT NULL"),
+        DEED("source_kind = 'OBSERVED_EVENT' AND with_player IS NOT NULL", CharacterMemorySummary.Kind.DEED),
         /** What its own body lived through, with no player in it. */
-        LIFE("source_kind = 'OBSERVED_EVENT' AND with_player IS NULL");
+        LIFE("source_kind = 'OBSERVED_EVENT' AND with_player IS NULL", CharacterMemorySummary.Kind.LIFE);
 
-        private final String condition;
+        final String condition;
+        final CharacterMemorySummary.Kind kind;
 
-        Kept(String condition) {
+        Kept(String condition, CharacterMemorySummary.Kind kind) {
             this.condition = condition;
+            this.kind = kind;
         }
 
         static Kept of(ActorMemoryEntry entry) {
